@@ -34,6 +34,69 @@ def call_state_table(dynamodb):
 
 
 @pytest.fixture
+def customer_table(dynamodb):
+    """Same keys and phone index as CustomerTable in data_tables.py."""
+    return dynamodb.create_table(
+        TableName="Customer",
+        KeySchema=[{"AttributeName": "customer_id", "KeyType": "HASH"}],
+        AttributeDefinitions=[
+            {"AttributeName": "customer_id", "AttributeType": "S"},
+            {"AttributeName": "phone_number", "AttributeType": "S"},
+        ],
+        GlobalSecondaryIndexes=[
+            {
+                "IndexName": "phone_number-index",
+                "KeySchema": [{"AttributeName": "phone_number", "KeyType": "HASH"}],
+                "Projection": {"ProjectionType": "KEYS_ONLY"},
+            }
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+
+
+@pytest.fixture
+def accounts_table(dynamodb):
+    """Same keys as AccountsTable in data_tables.py."""
+    return dynamodb.create_table(
+        TableName="Accounts",
+        KeySchema=[
+            {"AttributeName": "customer_id", "KeyType": "HASH"},
+            {"AttributeName": "account_id", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "customer_id", "AttributeType": "S"},
+            {"AttributeName": "account_id", "AttributeType": "S"},
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+
+
+@pytest.fixture
+def cards_table(dynamodb):
+    """Same keys and last4 index as CardsTable in data_tables.py."""
+    return dynamodb.create_table(
+        TableName="Cards",
+        KeySchema=[
+            {"AttributeName": "account_id", "KeyType": "HASH"},
+            {"AttributeName": "card_id", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "account_id", "AttributeType": "S"},
+            {"AttributeName": "card_id", "AttributeType": "S"},
+            {"AttributeName": "last4", "AttributeType": "S"},
+        ],
+        GlobalSecondaryIndexes=[
+            {
+                "IndexName": "last4-index",
+                "KeySchema": [{"AttributeName": "last4", "KeyType": "HASH"}],
+                "Projection": {"ProjectionType": "KEYS_ONLY"},
+            }
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+
+
+@pytest.fixture
 def audit_log_table(dynamodb):
     """Same keys as AuditLogTable in data_tables.py."""
     return dynamodb.create_table(
