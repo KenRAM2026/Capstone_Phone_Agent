@@ -46,9 +46,9 @@ def test_account_must_be_last4_only(audit_log_table):
             account_last4="4111111111111111",
         )
 
-    audit.log_event(audit_log_table, "call-1", "call_start", "ok", account_last4="4821")
+    audit.log_event(audit_log_table, "call-1", "call_start", "ok", account_last4="3141")
     [item] = all_items(audit_log_table)
-    assert item["account_last4"] == "4821"
+    assert item["account_last4"] == "3141"
 
 
 def test_sensitive_detail_keys_are_redacted(audit_log_table):
@@ -66,11 +66,11 @@ def test_sensitive_detail_keys_are_redacted(audit_log_table):
 def test_card_numbers_in_text_are_cut_to_last4(audit_log_table):
     audit.log_event(
         audit_log_table, "call-1", "escalation", "transferred",
-        details={"note": "caller read 4111 1111 1111 4821 aloud"},
+        details={"note": "caller read 4111 1111 1111 3141 aloud"},
     )
 
     [item] = all_items(audit_log_table)
-    assert item["details"]["note"] == "caller read ending 4821 aloud"
+    assert item["details"]["note"] == "caller read ending 3141 aloud"
 
 
 def test_events_come_back_in_order(audit_log_table):
