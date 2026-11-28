@@ -1,0 +1,249 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "CloudWatch Logs",
+  "Metadata": {
+    "entryPointPosition": {
+      "x": -23.2,
+      "y": 76.8
+    },
+    "ActionMetadata": {
+      "ced216fe-0434-463c-bbea-fa1fefbc66f0": {
+        "position": {
+          "x": 1624.8,
+          "y": 246.4
+        }
+      },
+      "Checkbalance intent": {
+        "position": {
+          "x": 1309.6,
+          "y": 15.2
+        },
+        "isFriendlyName": true
+      },
+      "Error prompt": {
+        "position": {
+          "x": 1304,
+          "y": 398.4
+        },
+        "isFriendlyName": true
+      },
+      "Determining the Intent": {
+        "position": {
+          "x": 990.4,
+          "y": 13.6
+        },
+        "isFriendlyName": true,
+        "parameters": {
+          "LexV2Bot": {
+            "AliasArn": {
+              "displayName": "Live",
+              "useLexBotDropdown": true,
+              "lexV2BotName": "Credit-Card-Services-Bot"
+            }
+          }
+        },
+        "useLexBotDropdown": true,
+        "lexV2BotName": "Credit-Card-Services-Bot",
+        "lexV2BotAliasName": "Live",
+        "conditionMetadata": [
+          {
+            "id": "2379f284-431e-45d3-a045-53420f2db3ad",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "CheckBalance"
+          }
+        ]
+      },
+      "Authenticate": {
+        "position": {
+          "x": 776.8,
+          "y": 355.2
+        },
+        "isFriendlyName": true,
+        "parameters": {
+          "LexV2Bot": {
+            "AliasArn": {
+              "displayName": "Live",
+              "useLexBotDropdown": true,
+              "lexV2BotName": "Credit-Card-Services-Bot"
+            }
+          }
+        },
+        "useLexBotDropdown": true,
+        "lexV2BotName": "Credit-Card-Services-Bot",
+        "lexV2BotAliasName": "Live",
+        "conditionMetadata": [
+          {
+            "id": "45406483-10b3-4144-b2e1-cb447ee9aebb",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "Authentication"
+          }
+        ]
+      },
+      "Greeting": {
+        "position": {
+          "x": 472,
+          "y": 146.4
+        },
+        "isFriendlyName": true
+      },
+      "CloudWatch Logs": {
+        "position": {
+          "x": 128.8,
+          "y": 76
+        },
+        "isFriendlyName": true
+      }
+    },
+    "Annotations": [],
+    "name": "Check Balance Demo",
+    "description": "",
+    "type": "contactFlow",
+    "status": "PUBLISHED",
+    "hash": {}
+  },
+  "Actions": [
+    {
+      "Parameters": {},
+      "Identifier": "ced216fe-0434-463c-bbea-fa1fefbc66f0",
+      "Type": "DisconnectParticipant",
+      "Transitions": {}
+    },
+    {
+      "Parameters": {
+        "SkipWhenDTMFBufferEnabled": "false",
+        "Text": "Thanks for calling. Goodbye."
+      },
+      "Identifier": "Checkbalance intent",
+      "Type": "MessageParticipant",
+      "Transitions": {
+        "NextAction": "ced216fe-0434-463c-bbea-fa1fefbc66f0",
+        "Errors": [
+          {
+            "NextAction": "Error prompt",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Parameters": {
+        "SkipWhenDTMFBufferEnabled": "false",
+        "Text": "Sorry, I didn't understand that request. Goodbye."
+      },
+      "Identifier": "Error prompt",
+      "Type": "MessageParticipant",
+      "Transitions": {
+        "NextAction": "ced216fe-0434-463c-bbea-fa1fefbc66f0",
+        "Errors": [
+          {
+            "NextAction": "ced216fe-0434-463c-bbea-fa1fefbc66f0",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Parameters": {
+        "Text": "What can I help you with today?",
+        "LexV2Bot": {
+          "AliasArn": "arn:aws:lex:us-west-2:<ACCOUNT_ID>:bot-alias/YXCBA573C4/7LOKARCTUM"
+        }
+      },
+      "Identifier": "Determining the Intent",
+      "Type": "ConnectParticipantWithLexBot",
+      "Transitions": {
+        "NextAction": "Error prompt",
+        "Conditions": [
+          {
+            "NextAction": "Checkbalance intent",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "CheckBalance"
+              ]
+            }
+          }
+        ],
+        "Errors": [
+          {
+            "NextAction": "Error prompt",
+            "ErrorType": "NoMatchingCondition"
+          },
+          {
+            "NextAction": "Error prompt",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Parameters": {
+        "Text": "To get started, what are the last 4 digits of your card?",
+        "LexV2Bot": {
+          "AliasArn": "arn:aws:lex:us-west-2:<ACCOUNT_ID>:bot-alias/YXCBA573C4/7LOKARCTUM"
+        }
+      },
+      "Identifier": "Authenticate",
+      "Type": "ConnectParticipantWithLexBot",
+      "Transitions": {
+        "NextAction": "Error prompt",
+        "Conditions": [
+          {
+            "NextAction": "Determining the Intent",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "Authentication"
+              ]
+            }
+          }
+        ],
+        "Errors": [
+          {
+            "NextAction": "Error prompt",
+            "ErrorType": "NoMatchingCondition"
+          },
+          {
+            "NextAction": "Error prompt",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Parameters": {
+        "SkipWhenDTMFBufferEnabled": "false",
+        "Text": "Thank you for calling credit card services. You are speaking with an automated agent, and this call may be recorded."
+      },
+      "Identifier": "Greeting",
+      "Type": "MessageParticipant",
+      "Transitions": {
+        "NextAction": "Authenticate",
+        "Errors": [
+          {
+            "NextAction": "Authenticate",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Parameters": {
+        "FlowLoggingBehavior": "Enabled"
+      },
+      "Identifier": "CloudWatch Logs",
+      "Type": "UpdateFlowLoggingBehavior",
+      "Transitions": {
+        "NextAction": "Greeting"
+      }
+    }
+  ]
+}
