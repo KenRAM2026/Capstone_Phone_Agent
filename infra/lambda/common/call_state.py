@@ -17,6 +17,7 @@ UPDATABLE_FIELDS = {
     "verification_level",
     "customer_id",
     "account_id",
+    "candidates",
     "identify_failures",
     "verify_failures",
     "stepup_failures",
@@ -37,6 +38,8 @@ def new_call_state(call_id, now=None):
         "verification_level": 0,
         "customer_id": None,
         "account_id": None,
+        # Possible accounts found by identify, narrowed to one by verify.
+        "candidates": [],
         "identify_failures": 0,
         "verify_failures": 0,
         "stepup_failures": 0,
