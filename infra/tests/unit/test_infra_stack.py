@@ -169,3 +169,48 @@ def test_audit_log_table_keys():
             "BillingMode": "PAY_PER_REQUEST",
         },
     )
+
+
+def test_lex_handler_function_and_table_names():
+    app = core.App()
+    stack = InfraStack(app, "infra")
+    template = assertions.Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "lex_handler.handler",
+            "Runtime": "python3.13",
+            "Environment": {
+                "Variables": {
+                    "CALL_STATE_TABLE": assertions.Match.any_value(),
+                    "CUSTOMER_TABLE": assertions.Match.any_value(),
+                    "ACCOUNTS_TABLE": assertions.Match.any_value(),
+                    "CARDS_TABLE": assertions.Match.any_value(),
+                    "AUDIT_LOG_TABLE": assertions.Match.any_value(),
+                }
+            },
+        },
+    )
+
+
+def test_only_lex_live_alias_can_invoke_lex_handler():
+    app = core.App()
+    stack = InfraStack(app, "infra")
+    template = assertions.Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::Lambda::Permission",
+        {
+            "Action": "lambda:InvokeFunction",
+            "Principal": "lexv2.amazonaws.com",
+            "SourceArn": {
+                "Fn::Join": [
+                    "",
+                    assertions.Match.array_with(
+                        [":bot-alias/YXCBA573C4/7LOKARCTUM"]
+                    ),
+                ]
+            },
+        },
+    )
