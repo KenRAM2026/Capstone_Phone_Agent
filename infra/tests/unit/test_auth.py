@@ -6,23 +6,23 @@ from common import auth, call_state
 ALICE = {
     "customer_id": "cust-alice",
     "name": "Alice Test",
-    "date_of_birth": "1990-04-12",
-    "ssn_last4": "1111",
-    "phone_number": "+15550000001",
+    "date_of_birth": "1991-03-08",
+    "ssn_last4": "4701",
+    "phone_number": "+1555010001",
 }
 BOB = {
     "customer_id": "cust-bob",
     "name": "Bob Test",
-    "date_of_birth": "1985-09-30",
-    "ssn_last4": "2222",
-    "phone_number": "+15550000002",
+    "date_of_birth": "1983-06-17",
+    "ssn_last4": "5802",
+    "phone_number": "+1555010002",
 }
 CAROL = {
     "customer_id": "cust-carol",
     "name": "Carol Test",
     "date_of_birth": "1987-01-05",
-    "ssn_last4": "3333",
-    "phone_number": "+15550000003",
+    "ssn_last4": "6903",
+    "phone_number": "+1555010003",
 }
 # Shares Carol's phone (same household), different answers.
 DAN = {
@@ -30,7 +30,7 @@ DAN = {
     "name": "Dan Test",
     "date_of_birth": "1960-07-21",
     "ssn_last4": "4444",
-    "phone_number": "+15550000003",
+    "phone_number": "+1555010003",
 }
 
 
@@ -50,11 +50,11 @@ def tables(call_state_table, customer_table, accounts_table, cards_table, audit_
         accounts_table.put_item(Item={"customer_id": customer_id, "account_id": account_id})
 
     for account_id, card_id, customer_id, last4, status in [
-        ("acct-a1", "card-a1", "cust-alice", "4821", "active"),
-        ("acct-b1", "card-b1", "cust-bob", "5000", "active"),
+        ("acct-a1", "card-a1", "cust-alice", "3141", "active"),
+        ("acct-b1", "card-b1", "cust-bob", "2718", "active"),
         ("acct-b2", "card-b2", "cust-bob", "6000", "active"),
-        ("acct-c1", "card-c1", "cust-carol", "7000", "locked"),
-        ("acct-c1", "card-c0", "cust-carol", "9999", "replaced"),
+        ("acct-c1", "card-c1", "cust-carol", "1618", "locked"),
+        ("acct-c1", "card-c0", "cust-carol", "8080", "replaced"),
     ]:
         cards_table.put_item(
             Item={
@@ -120,11 +120,11 @@ def test_last4_match_is_identified(tables):
 
 
 def test_locked_card_can_identify(tables):
-    assert auth.identify_by_last4(tables, "call-1", "7000") == {"status": "identified"}
+    assert auth.identify_by_last4(tables, "call-1", "1618") == {"status": "identified"}
 
 
 def test_replaced_card_cannot_identify(tables):
-    assert auth.identify_by_last4(tables, "call-1", "9999") == {"status": "retry"}
+    assert auth.identify_by_last4(tables, "call-1", "8080") == {"status": "retry"}
 
 
 def test_three_failed_last4_attempts_escalate(tables):
@@ -140,7 +140,7 @@ def test_three_failed_last4_attempts_escalate(tables):
 def test_correct_answers_reach_level_1(tables):
     auth.identify_by_phone(tables, "call-1", ALICE["phone_number"])
 
-    result = auth.verify_caller(tables, "call-1", "1990-04-12", "1111")
+    result = auth.verify_caller(tables, "call-1", "1991-03-08", "4701")
 
     assert result == {"status": "verified"}
     s = state(tables)
@@ -153,8 +153,8 @@ def test_correct_answers_reach_level_1(tables):
 def test_wrong_answer_gives_same_result_whichever_is_wrong(tables):
     auth.identify_by_phone(tables, "call-1", ALICE["phone_number"])
 
-    wrong_dob = auth.verify_caller(tables, "call-1", "1990-04-13", "1111")
-    wrong_ssn = auth.verify_caller(tables, "call-1", "1990-04-12", "1112")
+    wrong_dob = auth.verify_caller(tables, "call-1", "1991-03-09", "4701")
+    wrong_ssn = auth.verify_caller(tables, "call-1", "1991-03-08", "4702")
 
     assert wrong_dob == wrong_ssn == {"status": "retry"}
     assert state(tables)["verification_level"] == 0
@@ -186,16 +186,16 @@ def test_shared_phone_is_narrowed_by_the_answers(tables):
 
 def test_another_customers_answers_do_not_verify(tables):
     # Card belongs to Alice, answers belong to Bob.
-    auth.identify_by_last4(tables, "call-1", "4821")
+    auth.identify_by_last4(tables, "call-1", "3141")
 
-    result = auth.verify_caller(tables, "call-1", "1985-09-30", "2222")
+    result = auth.verify_caller(tables, "call-1", "1983-06-17", "5802")
 
     assert result == {"status": "retry"}
     assert state(tables)["verification_level"] == 0
 
 
 def test_verify_before_identify_is_refused(tables):
-    result = auth.verify_caller(tables, "call-1", "1990-04-12", "1111")
+    result = auth.verify_caller(tables, "call-1", "1991-03-08", "4701")
 
     assert result == {"status": "not_identified"}
     assert state(tables)["verify_failures"] == 0
@@ -203,7 +203,7 @@ def test_verify_before_identify_is_refused(tables):
 
 def test_verify_with_no_call_state_raises(tables):
     with pytest.raises(ValueError):
-        auth.verify_caller(tables, "no-such-call", "1990-04-12", "1111")
+        auth.verify_caller(tables, "no-such-call", "1991-03-08", "4701")
 
 
 # Privacy
@@ -212,7 +212,7 @@ def test_verify_with_no_call_state_raises(tables):
 def test_audit_records_pass_or_fail_only(tables):
     auth.identify_by_phone(tables, "call-1", ALICE["phone_number"])
     auth.verify_caller(tables, "call-1", "1999-12-31", "9876")
-    auth.verify_caller(tables, "call-1", "1990-04-12", "1111")
+    auth.verify_caller(tables, "call-1", "1991-03-08", "4701")
 
     items = audit_items(tables)
     assert sorted(i["result"] for i in items) == ["fail", "pass"]
