@@ -1,0 +1,1 @@
+{"name":"FiveDigits","identifier":"0T0JMOC4PW","description":null,"slotTypeValues":null,"parentSlotTypeSignature":"AMAZON.AlphaNumeric","valueSelectionSetting":{"resolutionStrategy":"ORIGINAL_VALUE","advancedRecognitionSetting":null,"regexFilter":{"pattern":"[0-9]{5}"}}}

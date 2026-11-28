@@ -7,3 +7,6 @@ __pycache__
 # CDK asset staging directory
 .cdk.staging
 cdk.out
+
+# Lex export zips (the unzipped files in lex/ are committed instead)
+*.zip
