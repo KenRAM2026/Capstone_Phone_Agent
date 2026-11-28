@@ -1,0 +1,230 @@
+import pytest
+
+import lex_handler
+from common import call_state
+
+CALL = "contact-123"
+
+# Fake test customer. Not a real person.
+ALICE = {
+    "customer_id": "cust-alice",
+    "date_of_birth": "1991-03-08",
+    "ssn_last4": "4701",
+    "phone_number": "+1555010001",
+}
+
+
+@pytest.fixture
+def tables(call_state_table, customer_table, accounts_table, cards_table, audit_log_table):
+    customer_table.put_item(Item=ALICE)
+    accounts_table.put_item(Item={"customer_id": "cust-alice", "account_id": "acct-a1"})
+    cards_table.put_item(
+        Item={
+            "account_id": "acct-a1",
+            "card_id": "card-a1",
+            "customer_id": "cust-alice",
+            "last4": "3141",
+            "status": "active",
+        }
+    )
+    return {
+        "call_state": call_state_table,
+        "customer": customer_table,
+        "accounts": accounts_table,
+        "cards": cards_table,
+        "audit": audit_log_table,
+    }
+
+
+def slot(value):
+    return {"value": {"originalValue": value, "interpretedValue": value}}
+
+
+def lex_event(intent="Authentication", card=None, ssn=None, dob=None, attrs=None):
+    """A trimmed Lex V2 code hook event."""
+    return {
+        "sessionId": CALL,
+        "invocationSource": "DialogCodeHook",
+        "inputTranscript": "",
+        "sessionState": {
+            "sessionAttributes": attrs or {},
+            "intent": {
+                "name": intent,
+                "state": "InProgress",
+                "slots": {
+                    "CardLastFour": slot(card) if card else None,
+                    "SsnLastFour": slot(ssn) if ssn else None,
+                    "DateOfBirth": slot(dob) if dob else None,
+                },
+            },
+        },
+    }
+
+
+def action(response):
+    return response["sessionState"]["dialogAction"]
+
+
+def attrs(response):
+    return response["sessionState"]["sessionAttributes"]
+
+
+def slots(response):
+    return response["sessionState"]["intent"]["slots"]
+
+
+def state(tables):
+    return call_state.get_call_state(tables["call_state"], CALL)
+
+
+# Call start
+
+
+def test_first_turn_creates_call_state_and_logs_call_start(tables):
+    lex_handler.handle(lex_event(), tables)
+
+    assert state(tables)["verification_level"] == 0
+    events = [i["event"] for i in tables["audit"].scan()["Items"]]
+    assert events == ["call_start"]
+
+
+def test_no_card_yet_lets_lex_ask(tables):
+    assert action(lex_handler.handle(lex_event(), tables)) == {"type": "Delegate"}
+
+
+# Identify
+
+
+def test_known_card_lets_lex_ask_next_question(tables):
+    response = lex_handler.handle(lex_event(card="3141"), tables)
+
+    assert action(response) == {"type": "Delegate"}
+    assert state(tables)["candidates"] == [
+        {"customer_id": "cust-alice", "account_id": "acct-a1"}
+    ]
+
+
+def test_unknown_card_asks_again_and_clears_the_slot(tables):
+    response = lex_handler.handle(lex_event(card="0000"), tables)
+
+    assert action(response) == {"type": "ElicitSlot", "slotToElicit": "CardLastFour"}
+    assert slots(response)["CardLastFour"] is None
+
+
+def test_three_unknown_cards_escalate(tables):
+    for _ in range(2):
+        lex_handler.handle(lex_event(card="0000"), tables)
+    response = lex_handler.handle(lex_event(card="0000"), tables)
+
+    assert action(response) == {"type": "Close"}
+    assert attrs(response)["escalate"] == "true"
+    assert attrs(response)["escalate_reason"] == "identify_failed"
+    assert "verified" not in attrs(response)
+
+
+# Verify
+
+
+def test_correct_answers_set_verified_for_connect(tables):
+    lex_handler.handle(lex_event(card="3141"), tables)
+
+    response = lex_handler.handle(
+        lex_event(card="3141", ssn="4701", dob="1991-03-08"), tables
+    )
+
+    assert action(response) == {"type": "Close"}
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert attrs(response)["verified"] == "true"
+    assert state(tables)["verification_level"] == 1
+
+
+def test_only_ssn_so_far_lets_lex_ask_for_dob(tables):
+    lex_handler.handle(lex_event(card="3141"), tables)
+
+    response = lex_handler.handle(lex_event(card="3141", ssn="4701"), tables)
+
+    assert action(response) == {"type": "Delegate"}
+
+
+def test_wrong_answers_ask_again_from_ssn(tables):
+    lex_handler.handle(lex_event(card="3141"), tables)
+
+    response = lex_handler.handle(
+        lex_event(card="3141", ssn="9999", dob="1991-03-08"), tables
+    )
+
+    assert action(response) == {"type": "ElicitSlot", "slotToElicit": "SsnLastFour"}
+    assert slots(response)["SsnLastFour"] is None
+    assert slots(response)["DateOfBirth"] is None
+    assert "verified" not in attrs(response)
+
+
+def test_wrong_message_is_the_same_whichever_answer_is_wrong(tables):
+    lex_handler.handle(lex_event(card="3141"), tables)
+
+    wrong_ssn = lex_handler.handle(lex_event(card="3141", ssn="9999", dob="1991-03-08"), tables)
+    wrong_dob = lex_handler.handle(lex_event(card="3141", ssn="4701", dob="1991-03-09"), tables)
+
+    assert wrong_ssn["messages"] == wrong_dob["messages"]
+
+
+def test_three_wrong_answers_escalate_and_log_it(tables):
+    lex_handler.handle(lex_event(card="3141"), tables)
+    for _ in range(2):
+        lex_handler.handle(lex_event(card="3141", ssn="9999", dob="2000-01-01"), tables)
+
+    response = lex_handler.handle(
+        lex_event(card="3141", ssn="9999", dob="2000-01-01"), tables
+    )
+
+    assert attrs(response)["escalate"] == "true"
+    assert attrs(response)["escalate_reason"] == "verify_failed"
+    escalations = [i for i in tables["audit"].scan()["Items"] if i["event"] == "escalation"]
+    assert len(escalations) == 1
+
+
+# Privacy
+
+
+def test_answers_never_appear_in_attributes_or_messages(tables):
+    lex_handler.handle(lex_event(card="3141"), tables)
+    responses = [
+        lex_handler.handle(lex_event(card="3141", ssn="9876", dob="1999-12-31"), tables),
+        lex_handler.handle(lex_event(card="3141", ssn="4701", dob="1991-03-08"), tables),
+    ]
+
+    for response in responses:
+        spoken = str(attrs(response)) + str(response.get("messages"))
+        for secret in ("3141", "9876", "1999-12-31", "4701", "1991-03-08"):
+            assert secret not in spoken
+
+
+def test_caller_attributes_from_connect_are_kept(tables):
+    response = lex_handler.handle(lex_event(attrs={"from_connect": "x"}), tables)
+
+    assert attrs(response)["from_connect"] == "x"
+
+
+# CheckBalance gate
+
+
+def test_check_balance_refused_before_level_1(tables):
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Failed"
+    assert "verify" in response["messages"][0]["content"]
+
+
+def test_check_balance_allowed_at_level_1(tables):
+    lex_handler.handle(lex_event(card="3141"), tables)
+    lex_handler.handle(lex_event(card="3141", ssn="4701", dob="1991-03-08"), tables)
+
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+
+
+def test_other_intents_are_passed_back_to_lex(tables):
+    response = lex_handler.handle(lex_event(intent="FallbackIntent"), tables)
+
+    assert action(response) == {"type": "Delegate"}

@@ -1,0 +1,206 @@
+"""Lex V2 code hook for Credit-Card-Services-Bot.
+
+Lex calls this on each turn. It runs identify and verify (common/auth.py),
+tells Lex what to do next, and sets session attributes that the Connect
+flow reads:
+- verified = "true" once the caller reaches Level 1
+- escalate = "true" (with escalate_reason) after 3 failed tries
+
+Rules kept here:
+- No LLM is used. This is code only.
+- Slot values (card last 4, SSN last 4, date of birth) are never put in
+  session attributes, messages, or logs.
+- A failed verify never says which answer was wrong.
+
+The call ID is the Lex session ID, which Connect sets to its contact ID.
+"""
+
+import os
+
+import boto3
+from botocore.exceptions import ClientError
+
+from common import audit, auth, call_state
+
+CARD = "CardLastFour"
+SSN = "SsnLastFour"
+DOB = "DateOfBirth"
+
+MSG_CARD_RETRY = (
+    "I couldn't find an account with that card. "
+    "What are the last 4 digits of your card?"
+)
+MSG_CARD_AGAIN = (
+    "To find the right account, what are the last 4 digits of the card "
+    "you're calling about?"
+)
+MSG_VERIFY_RETRY = (
+    "Sorry, that doesn't match our records. Let's try again. "
+    "What are the last 4 digits of your Social Security number?"
+)
+MSG_VERIFIED = "Thank you, you're verified."
+MSG_ESCALATE = "I'm sorry, I wasn't able to verify your account."
+MSG_NOT_VERIFIED = "I need to verify your identity before I can help with that."
+MSG_BALANCE_SOON = "You're verified. Balance details aren't available yet."
+
+_tables_cache = None
+
+
+def handler(event, context):
+    return handle(event, _tables())
+
+
+def handle(event, tables):
+    """Route one Lex turn. Split from handler() so tests can pass fake tables."""
+    call_id = event["sessionId"]
+    state = _get_or_create_state(tables, call_id)
+    intent_name = event["sessionState"]["intent"]["name"]
+
+    if intent_name == "Authentication":
+        return _authentication(event, tables, call_id, state)
+    if intent_name == "CheckBalance":
+        return _check_balance(event, state)
+    return _delegate(event)
+
+
+def _authentication(event, tables, call_id, state):
+    slots = event["sessionState"]["intent"].get("slots") or {}
+    card = _slot_value(slots, CARD)
+    ssn = _slot_value(slots, SSN)
+    dob = _slot_value(slots, DOB)
+
+    if state["verification_level"] >= 1:
+        return _close(event, "Fulfilled", MSG_VERIFIED, verified="true")
+
+    # Step 1: identify, once the card last 4 is in.
+    if not state.get("candidates"):
+        if card is None:
+            return _delegate(event)
+        result = auth.identify_by_last4(tables, call_id, card)["status"]
+        if result == "retry":
+            return _elicit(event, CARD, MSG_CARD_RETRY, clear=[CARD, SSN, DOB])
+        if result == "escalate":
+            return _escalate(event, tables, call_id, "identify_failed")
+        # Identified: let Lex ask the next question.
+        return _delegate(event)
+
+    # Step 2: verify, once both answers are in.
+    if ssn is None or dob is None:
+        return _delegate(event)
+    result = auth.verify_caller(tables, call_id, dob, ssn)["status"]
+    if result == "verified":
+        return _close(event, "Fulfilled", MSG_VERIFIED, verified="true")
+    if result == "retry":
+        return _elicit(event, SSN, MSG_VERIFY_RETRY, clear=[SSN, DOB])
+    if result == "escalate":
+        return _escalate(event, tables, call_id, "verify_failed")
+    # need_last4 or not_identified: start identify again.
+    call_state.update_call_state(tables["call_state"], call_id, {"candidates": []})
+    return _elicit(event, CARD, MSG_CARD_AGAIN, clear=[CARD, SSN, DOB])
+
+
+def _check_balance(event, state):
+    if state["verification_level"] < 1:
+        return _close(event, "Failed", MSG_NOT_VERIFIED)
+    # Real balance comes with the read actions feature.
+    return _close(event, "Fulfilled", MSG_BALANCE_SOON)
+
+
+def _escalate(event, tables, call_id, reason):
+    audit.log_event(
+        tables["audit"], call_id, "escalation", "escalated", details={"reason": reason}
+    )
+    return _close(event, "Failed", MSG_ESCALATE, escalate="true", escalate_reason=reason)
+
+
+# Lex responses
+
+
+def _attrs(event, **changes):
+    attrs = dict(event["sessionState"].get("sessionAttributes") or {})
+    attrs.update(changes)
+    return attrs
+
+
+def _intent(event, state=None, clear=()):
+    intent = dict(event["sessionState"]["intent"])
+    slots = dict(intent.get("slots") or {})
+    for name in clear:
+        slots[name] = None
+    intent["slots"] = slots
+    if state:
+        intent["state"] = state
+    return intent
+
+
+def _delegate(event):
+    return {
+        "sessionState": {
+            "sessionAttributes": _attrs(event),
+            "dialogAction": {"type": "Delegate"},
+            "intent": _intent(event),
+        }
+    }
+
+
+def _elicit(event, slot, message, clear=()):
+    return {
+        "sessionState": {
+            "sessionAttributes": _attrs(event),
+            "dialogAction": {"type": "ElicitSlot", "slotToElicit": slot},
+            "intent": _intent(event, "InProgress", clear),
+        },
+        "messages": [{"contentType": "PlainText", "content": message}],
+    }
+
+
+def _close(event, intent_state, message, **attrs):
+    return {
+        "sessionState": {
+            "sessionAttributes": _attrs(event, **attrs),
+            "dialogAction": {"type": "Close"},
+            "intent": _intent(event, intent_state),
+        },
+        "messages": [{"contentType": "PlainText", "content": message}],
+    }
+
+
+# Helpers
+
+
+def _slot_value(slots, name):
+    """The slot's resolved value (dates come back as YYYY-MM-DD), or None."""
+    slot = slots.get(name)
+    if not slot or not slot.get("value"):
+        return None
+    value = slot["value"]
+    return value.get("interpretedValue") or value.get("originalValue")
+
+
+def _get_or_create_state(tables, call_id):
+    state = call_state.get_call_state(tables["call_state"], call_id)
+    if state is not None:
+        return state
+    try:
+        state = call_state.create_call_state(tables["call_state"], call_id)
+        audit.log_event(tables["audit"], call_id, "call_start", "started")
+        return state
+    except ClientError as err:
+        # Another turn created it first.
+        if err.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        return call_state.get_call_state(tables["call_state"], call_id)
+
+
+def _tables():
+    global _tables_cache
+    if _tables_cache is None:
+        dynamodb = boto3.resource("dynamodb")
+        _tables_cache = {
+            "call_state": dynamodb.Table(os.environ["CALL_STATE_TABLE"]),
+            "customer": dynamodb.Table(os.environ["CUSTOMER_TABLE"]),
+            "accounts": dynamodb.Table(os.environ["ACCOUNTS_TABLE"]),
+            "cards": dynamodb.Table(os.environ["CARDS_TABLE"]),
+            "audit": dynamodb.Table(os.environ["AUDIT_LOG_TABLE"]),
+        }
+    return _tables_cache
