@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 import pytest
 
 import lex_handler
@@ -12,12 +14,19 @@ ALICE = {
     "ssn_last4": "4701",
     "phone_number": "+1555010001",
 }
+ALICE_ACCOUNT = {
+    "customer_id": "cust-alice",
+    "account_id": "acct-a1",
+    "balance": Decimal("2048.30"),
+    "minimum_due": Decimal("41.00"),
+    "due_date": "2026-12-18",
+}
 
 
 @pytest.fixture
 def tables(call_state_table, customer_table, accounts_table, cards_table, audit_log_table):
     customer_table.put_item(Item=ALICE)
-    accounts_table.put_item(Item={"customer_id": "cust-alice", "account_id": "acct-a1"})
+    accounts_table.put_item(Item=ALICE_ACCOUNT)
     cards_table.put_item(
         Item={
             "account_id": "acct-a1",
@@ -215,13 +224,90 @@ def test_check_balance_refused_before_level_1(tables):
     assert "verify" in response["messages"][0]["content"]
 
 
-def test_check_balance_allowed_at_level_1(tables):
+def verify_alice(tables):
     lex_handler.handle(lex_event(card="3141"), tables)
     lex_handler.handle(lex_event(card="3141", ssn="4701", dob="1991-03-08"), tables)
+
+
+def audit_events(tables):
+    items = sorted(tables["audit"].scan()["Items"], key=lambda i: i["timestamp_seq"])
+    return [(i["event"], i["result"]) for i in items]
+
+
+def test_check_balance_allowed_at_level_1(tables):
+    verify_alice(tables)
 
     response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
 
     assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+
+
+# CheckBalance answer
+
+
+def test_check_balance_speaks_balance_minimum_and_due_date(tables):
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "Your balance is $2,048.30. "
+        "Your minimum payment of $41.00 is due December 18."
+    )
+
+
+def test_zero_balance_says_no_payment_due(tables):
+    tables["accounts"].put_item(
+        Item={**ALICE_ACCOUNT, "balance": Decimal("0.00"), "minimum_due": Decimal("0.00")}
+    )
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "Your balance is $0.00. You have no payment due."
+    )
+
+
+def test_check_balance_is_audited(tables):
+    verify_alice(tables)
+
+    lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    events = audit_events(tables)
+    assert events[-2:] == [("action_requested", "requested"), ("action_result", "success")]
+
+
+def test_missing_account_escalates_as_action_failed(tables):
+    verify_alice(tables)
+    tables["accounts"].delete_item(Key={"customer_id": "cust-alice", "account_id": "acct-a1"})
+
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Failed"
+    assert attrs(response)["escalate"] == "true"
+    assert attrs(response)["escalate_reason"] == "action_failed"
+    assert response["messages"][0]["content"] == lex_handler.MSG_ACTION_FAILED
+    assert ("action_result", "error") in audit_events(tables)
+
+
+def test_missing_balance_field_blocks_the_reply(tables):
+    item = dict(ALICE_ACCOUNT)
+    del item["minimum_due"]
+    tables["accounts"].put_item(Item=item)
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert attrs(response)["escalate_reason"] == "action_failed"
+    assert "$" not in response["messages"][0]["content"]
+
+
+def test_check_balance_before_level_1_reads_nothing(tables):
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert "$" not in response["messages"][0]["content"]
+    assert ("action_requested", "requested") not in audit_events(tables)
 
 
 def test_other_intents_are_passed_back_to_lex(tables):
