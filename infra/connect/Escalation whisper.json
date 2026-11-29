@@ -1,0 +1,56 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "Read summary",
+  "Metadata": {
+    "entryPointPosition": {
+      "x": 40,
+      "y": 40
+    },
+    "ActionMetadata": {
+      "Read summary": {
+        "position": {
+          "x": 200,
+          "y": 40
+        },
+        "isFriendlyName": true
+      },
+      "End": {
+        "position": {
+          "x": 500,
+          "y": 40
+        },
+        "isFriendlyName": true
+      }
+    },
+    "name": "Escalation whisper",
+    "description": "Reads the escalation summary (esc_whisper) to the human agent before the call connects.",
+    "type": "agentWhisper",
+    "status": "PUBLISHED",
+    "hash": {}
+  },
+  "Actions": [
+    {
+      "Identifier": "Read summary",
+      "Type": "MessageParticipant",
+      "Parameters": {
+        "Text": "$.Attributes.esc_whisper"
+      },
+      "Transitions": {
+        "NextAction": "End",
+        "Errors": [
+          {
+            "NextAction": "End",
+            "ErrorType": "NoMatchingError"
+          }
+        ],
+        "Conditions": []
+      }
+    },
+    {
+      "Identifier": "End",
+      "Type": "EndFlowExecution",
+      "Parameters": {},
+      "Transitions": {}
+    }
+  ]
+}
