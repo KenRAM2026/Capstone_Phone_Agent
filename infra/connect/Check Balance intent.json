@@ -272,6 +272,76 @@
             "value": "true"
           }
         ]
+      },
+      "Save summary": {
+        "position": {
+          "x": 1600,
+          "y": 700
+        },
+        "isFriendlyName": true
+      },
+      "Set queue": {
+        "position": {
+          "x": 1850,
+          "y": 700
+        },
+        "isFriendlyName": true,
+        "parameters": {
+          "QueueId": {
+            "displayName": "BasicQueue"
+          }
+        }
+      },
+      "Check agents": {
+        "position": {
+          "x": 2100,
+          "y": 700
+        },
+        "isFriendlyName": true,
+        "conditionMetadata": [
+          {
+            "id": "4ac5d731-56de-49e3-982b-970492612cdb",
+            "operator": {
+              "name": "Is greater than",
+              "value": "NumberGreaterThan",
+              "shortDisplay": ">"
+            },
+            "value": "0"
+          }
+        ]
+      },
+      "Set whisper": {
+        "position": {
+          "x": 2350,
+          "y": 600
+        },
+        "isFriendlyName": true,
+        "parameters": {
+          "EventHooks": {
+            "AgentWhisper": {
+              "displayName": "Escalation whisper"
+            }
+          }
+        },
+        "contactFlow": {
+          "text": "Escalation whisper",
+          "id": "arn:aws:connect:us-west-2:<ACCOUNT_ID>:instance/7e143537-80fc-464d-a65d-ccecdb74eb6b/contact-flow/64e267ac-bcfd-4af9-9b67-c60ebc1e99d6"
+        },
+        "customerOrAgent": false
+      },
+      "Transfer message": {
+        "position": {
+          "x": 2600,
+          "y": 600
+        },
+        "isFriendlyName": true
+      },
+      "Transfer to queue": {
+        "position": {
+          "x": 2850,
+          "y": 600
+        },
+        "isFriendlyName": true
       }
     },
     "Annotations": [],
@@ -460,7 +530,7 @@
         "ComparisonValue": "$.Lex.SessionAttributes.verified"
       },
       "Transitions": {
-        "NextAction": "Not verified",
+        "NextAction": "Save summary",
         "Conditions": [
           {
             "NextAction": "Determining the Intent",
@@ -474,7 +544,7 @@
         ],
         "Errors": [
           {
-            "NextAction": "Not verified",
+            "NextAction": "Save summary",
             "ErrorType": "NoMatchingCondition"
           }
         ]
@@ -506,7 +576,7 @@
         "NextAction": "Anything else",
         "Conditions": [
           {
-            "NextAction": "Not verified",
+            "NextAction": "Save summary",
             "Condition": {
               "Operator": "Equals",
               "Operands": [
@@ -627,6 +697,134 @@
             "ErrorType": "NoMatchingCondition"
           }
         ]
+      }
+    },
+    {
+      "Identifier": "Save summary",
+      "Type": "UpdateContactAttributes",
+      "Parameters": {
+        "Attributes": {
+          "escalate_reason": "$.Lex.SessionAttributes.escalate_reason",
+          "esc_verification": "$.Lex.SessionAttributes.esc_verification",
+          "esc_account": "$.Lex.SessionAttributes.esc_account",
+          "esc_wanted": "$.Lex.SessionAttributes.esc_wanted",
+          "esc_actions_done": "$.Lex.SessionAttributes.esc_actions_done",
+          "esc_summary": "$.Lex.SessionAttributes.esc_summary",
+          "esc_whisper": "$.Lex.SessionAttributes.esc_whisper"
+        }
+      },
+      "Transitions": {
+        "NextAction": "Set queue",
+        "Errors": [
+          {
+            "NextAction": "Set queue",
+            "ErrorType": "NoMatchingError"
+          }
+        ],
+        "Conditions": []
+      }
+    },
+    {
+      "Identifier": "Set queue",
+      "Type": "UpdateContactTargetQueue",
+      "Parameters": {
+        "QueueId": "arn:aws:connect:us-west-2:<ACCOUNT_ID>:instance/7e143537-80fc-464d-a65d-ccecdb74eb6b/queue/7b02469f-f175-4e72-a9c3-fbc1409ad887"
+      },
+      "Transitions": {
+        "NextAction": "Check agents",
+        "Errors": [
+          {
+            "NextAction": "Not verified",
+            "ErrorType": "NoMatchingError"
+          }
+        ],
+        "Conditions": []
+      }
+    },
+    {
+      "Identifier": "Check agents",
+      "Type": "CheckMetricData",
+      "Parameters": {
+        "MetricType": "NumberOfAgentsAvailable"
+      },
+      "Transitions": {
+        "NextAction": "Not verified",
+        "Conditions": [
+          {
+            "NextAction": "Set whisper",
+            "Condition": {
+              "Operator": "NumberGreaterThan",
+              "Operands": [
+                "0"
+              ]
+            }
+          }
+        ],
+        "Errors": [
+          {
+            "NextAction": "Not verified",
+            "ErrorType": "NoMatchingCondition"
+          },
+          {
+            "NextAction": "Not verified",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Identifier": "Set whisper",
+      "Type": "UpdateContactEventHooks",
+      "Parameters": {
+        "EventHooks": {
+          "AgentWhisper": "arn:aws:connect:us-west-2:<ACCOUNT_ID>:instance/7e143537-80fc-464d-a65d-ccecdb74eb6b/contact-flow/64e267ac-bcfd-4af9-9b67-c60ebc1e99d6"
+        }
+      },
+      "Transitions": {
+        "NextAction": "Transfer message",
+        "Errors": [
+          {
+            "NextAction": "Transfer message",
+            "ErrorType": "NoMatchingError"
+          }
+        ],
+        "Conditions": []
+      }
+    },
+    {
+      "Identifier": "Transfer message",
+      "Type": "MessageParticipant",
+      "Parameters": {
+        "Text": "Please hold while I connect you with a representative."
+      },
+      "Transitions": {
+        "NextAction": "Transfer to queue",
+        "Errors": [
+          {
+            "NextAction": "Transfer to queue",
+            "ErrorType": "NoMatchingError"
+          }
+        ],
+        "Conditions": []
+      }
+    },
+    {
+      "Identifier": "Transfer to queue",
+      "Type": "TransferContactToQueue",
+      "Parameters": {},
+      "Transitions": {
+        "NextAction": "Not verified",
+        "Errors": [
+          {
+            "NextAction": "Not verified",
+            "ErrorType": "QueueAtCapacity"
+          },
+          {
+            "NextAction": "Not verified",
+            "ErrorType": "NoMatchingError"
+          }
+        ],
+        "Conditions": []
       }
     }
   ]

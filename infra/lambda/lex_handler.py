@@ -22,7 +22,7 @@ import os
 import boto3
 from botocore.exceptions import ClientError
 
-from common import agent, audit, auth, bank_api, call_state, replies
+from common import agent, audit, auth, bank_api, call_state, escalation, replies
 
 CARD = "CardLastFour"
 SSN = "SsnLastFour"
@@ -168,9 +168,11 @@ def _check_balance(event, tables, call_id, state, agent_reply=None):
         message = replies.fill(template, balance)
     except (bank_api.BankApiError, replies.UnfilledPlaceholder, ClientError):
         audit.log_event(tables["audit"], call_id, "action_result", "error", details=action)
+        _record(tables, call_id, state, action["action"], done=False)
         return _escalate(event, tables, call_id, "action_failed", MSG_ACTION_FAILED)
 
     audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
+    _record(tables, call_id, state, action["action"], done=True)
     return _close(event, "Fulfilled", message)
 
 
@@ -195,9 +197,11 @@ def _recent_transactions(event, tables, call_id, state, agent_reply=None, agent_
             message = replies.fill(*_transactions_reply(transactions, capped=asked > count))
     except (bank_api.BankApiError, replies.UnfilledPlaceholder, ClientError):
         audit.log_event(tables["audit"], call_id, "action_result", "error", details=action)
+        _record(tables, call_id, state, action["action"], done=False)
         return _escalate(event, tables, call_id, "action_failed", MSG_ACTION_FAILED)
 
     audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
+    _record(tables, call_id, state, action["action"], done=True)
     return _close(event, "Fulfilled", message)
 
 
@@ -216,9 +220,11 @@ def _payment_status(event, tables, call_id, state, agent_reply=None):
         message = replies.fill(template, values)
     except (bank_api.BankApiError, replies.UnfilledPlaceholder, ClientError):
         audit.log_event(tables["audit"], call_id, "action_result", "error", details=action)
+        _record(tables, call_id, state, action["action"], done=False)
         return _escalate(event, tables, call_id, "action_failed", MSG_ACTION_FAILED)
 
     audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
+    _record(tables, call_id, state, action["action"], done=True)
     return _close(event, "Fulfilled", message)
 
 
@@ -304,6 +310,7 @@ def _agent_turn(event, tables, call_id, state):
     if tool == "get_latest_payment":
         return _payment_status(event, tables, call_id, state, agent_reply=reply)
     if tool == "not_available":
+        _record(tables, call_id, state, "not_available", done=False)
         return _close(event, "Fulfilled", MSG_NOT_AVAILABLE)
     if tool == "transfer_to_human":
         reason = tool_input.get("reason")
@@ -348,14 +355,33 @@ def _end_call(event, tables, call_id):
     return _close(event, "Fulfilled", None, ended="true")
 
 
+def _record(tables, call_id, state, name, done):
+    """Remember what the caller asked for, and what succeeded, for escalation."""
+    changes = {"last_request": name}
+    actions_done = list(state.get("actions_done") or [])
+    if done and name not in actions_done:
+        changes["actions_done"] = actions_done + [name]
+    state.update(call_state.update_call_state(tables["call_state"], call_id, changes))
+
+
 def _escalate(event, tables, call_id, reason, message=MSG_ESCALATE):
     audit.log_event(
         tables["audit"], call_id, "escalation", "escalated", details={"reason": reason}
     )
+    # Summary for the human agent: logged, and passed to Connect, which
+    # saves it on the contact and reads the whisper to the agent.
+    fields = escalation.build_summary(
+        tables, call_state.get_call_state(tables["call_state"], call_id), reason
+    )
+    escalation.log_summary(call_id, fields)
+    summary_attrs = {f"esc_{key}": value for key, value in fields.items() if key != "reason"}
+    summary_attrs["esc_whisper"] = escalation.whisper(fields)
     # "Fulfilled", not "Failed": Connect sends a Failed intent down its
     # error branch and would skip the escalate check. escalate="true"
     # carries the decision.
-    return _close(event, "Fulfilled", message, escalate="true", escalate_reason=reason)
+    return _close(
+        event, "Fulfilled", message, escalate="true", escalate_reason=reason, **summary_attrs
+    )
 
 
 # Lex responses

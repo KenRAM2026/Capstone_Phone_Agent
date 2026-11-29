@@ -79,3 +79,21 @@ def test_clear_deletes_row_and_is_safe_to_repeat(call_state_table):
     call_state.clear_call_state(call_state_table, "call-1")
 
     assert call_state.get_call_state(call_state_table, "call-1", now=NOW) is None
+
+
+def test_new_call_has_no_actions_or_request_yet(call_state_table):
+    state = call_state.create_call_state(call_state_table, "call-1", now=NOW)
+
+    assert state["actions_done"] == []
+    assert state["last_request"] is None
+
+
+def test_actions_and_request_can_be_updated(call_state_table):
+    call_state.create_call_state(call_state_table, "call-1", now=NOW)
+
+    state = call_state.update_call_state(
+        call_state_table, "call-1", {"actions_done": ["get_balance"], "last_request": "get_balance"}
+    )
+
+    assert state["actions_done"] == ["get_balance"]
+    assert state["last_request"] == "get_balance"

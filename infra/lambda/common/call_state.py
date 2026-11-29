@@ -27,6 +27,8 @@ UPDATABLE_FIELDS = {
     "pending_request_id",
     "otp_code",
     "otp_expires_at",
+    "actions_done",
+    "last_request",
 }
 
 
@@ -49,6 +51,10 @@ def new_call_state(call_id, now=None):
         "pending_request_id": None,
         "otp_code": None,
         "otp_expires_at": None,
+        # For the escalation summary (the audit log is write-only for Lambda).
+        # Action names only, never values.
+        "actions_done": [],
+        "last_request": None,
         "expires_at": now + TTL_SECONDS,
     }
 
