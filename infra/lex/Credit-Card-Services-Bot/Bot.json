@@ -1,1 +1,1 @@
-{"name":"Credit-Card-Services-Bot","version":"3","description":"SSN last 4 replaces ZIP; slot values hidden in logs; Assisted NLU off.","identifier":"YXCBA573C4","errorLogSettings":{"enabled":true},"dataPrivacy":{"childDirected":false},"idleSessionTTLInSeconds":300}
+{"name":"Credit-Card-Services-Bot","version":"4","description":"Lambda code hooks on for Authentication and CheckBalance.","identifier":"YXCBA573C4","errorLogSettings":{"enabled":true},"dataPrivacy":{"childDirected":false},"idleSessionTTLInSeconds":300}
