@@ -111,3 +111,20 @@ def audit_log_table(dynamodb):
         ],
         BillingMode="PAY_PER_REQUEST",
     )
+
+
+@pytest.fixture
+def transactions_table(dynamodb):
+    """Same keys as TransactionsTable in data_tables.py."""
+    return dynamodb.create_table(
+        TableName="Transactions",
+        KeySchema=[
+            {"AttributeName": "account_id", "KeyType": "HASH"},
+            {"AttributeName": "date_txn_id", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "account_id", "AttributeType": "S"},
+            {"AttributeName": "date_txn_id", "AttributeType": "S"},
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
