@@ -81,6 +81,15 @@
               "shortDisplay": "="
             },
             "value": "EndCall"
+          },
+          {
+            "id": "a4005fb7-671c-42a9-840e-da1c63f94665",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "FallbackIntent"
           }
         ]
       },
@@ -234,6 +243,33 @@
               "shortDisplay": "="
             },
             "value": "EndCall"
+          },
+          {
+            "id": "c5cc5d2a-7ee8-4897-aade-6b5c8c6c4ba8",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "FallbackIntent"
+          }
+        ]
+      },
+      "Check ended": {
+        "position": {
+          "x": 1300,
+          "y": -400
+        },
+        "isFriendlyName": true,
+        "conditionMetadata": [
+          {
+            "id": "1a284a1a-d2a3-427a-9294-865f8321d8b2",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "true"
           }
         ]
       }
@@ -331,6 +367,15 @@
               "Operator": "Equals",
               "Operands": [
                 "EndCall"
+              ]
+            }
+          },
+          {
+            "NextAction": "Check ended",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "FallbackIntent"
               ]
             }
           }
@@ -534,6 +579,15 @@
                 "EndCall"
               ]
             }
+          },
+          {
+            "NextAction": "Check ended",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "FallbackIntent"
+              ]
+            }
           }
         ],
         "Errors": [
@@ -544,6 +598,33 @@
           {
             "NextAction": "Error prompt",
             "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Identifier": "Check ended",
+      "Type": "Compare",
+      "Parameters": {
+        "ComparisonValue": "$.Lex.SessionAttributes.ended"
+      },
+      "Transitions": {
+        "NextAction": "Check escalate",
+        "Conditions": [
+          {
+            "NextAction": "Checkbalance intent",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "true"
+              ]
+            }
+          }
+        ],
+        "Errors": [
+          {
+            "NextAction": "Check escalate",
+            "ErrorType": "NoMatchingCondition"
           }
         ]
       }

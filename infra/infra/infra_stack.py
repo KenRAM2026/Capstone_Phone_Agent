@@ -13,6 +13,12 @@ LAMBDA_DIR = os.path.join(os.path.dirname(__file__), "..", "lambda")
 LEX_BOT_ID = "YXCBA573C4"
 LEX_LIVE_ALIAS_ID = "7LOKARCTUM"
 
+# The AI agent's model on Bedrock (a US cross-region inference profile).
+# To switch models, change these two and run cdk deploy.
+MODEL_ID = "us.amazon.nova-2-lite-v1:0"
+MODEL_FOUNDATION_ID = "amazon.nova-2-lite-v1:0"
+MODEL_REGIONS = ["us-east-1", "us-east-2", "us-west-2"]
+
 
 class InfraStack(Stack):
 
@@ -30,7 +36,8 @@ class InfraStack(Stack):
             runtime=lambda_.Runtime.PYTHON_3_13,
             handler="lex_handler.handler",
             code=lambda_.Code.from_asset(LAMBDA_DIR, exclude=["**/__pycache__"]),
-            timeout=Duration.seconds(10),
+            # Room for one Bedrock call (read timeout 8 s) on agent turns.
+            timeout=Duration.seconds(20),
             environment={
                 "CALL_STATE_TABLE": tables.call_state_table.table_name,
                 "CUSTOMER_TABLE": tables.customer_table.table_name,
@@ -38,6 +45,7 @@ class InfraStack(Stack):
                 "CARDS_TABLE": tables.cards_table.table_name,
                 "TRANSACTIONS_TABLE": tables.transactions_table.table_name,
                 "PAYMENTS_TABLE": tables.payments_table.table_name,
+                "MODEL_ID": MODEL_ID,
                 "AUDIT_LOG_TABLE": tables.audit_log_table.table_name,
             },
         )
@@ -51,6 +59,21 @@ class InfraStack(Stack):
         tables.payments_table.grant_read_data(self.lex_handler_fn)
         tables.call_state_table.grant_read_write_data(self.lex_handler_fn)
         tables.audit_log_table.grant(self.lex_handler_fn, "dynamodb:PutItem")
+
+        # The agent may call only its one model, through the inference
+        # profile, in the regions that profile routes to.
+        self.lex_handler_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["bedrock:InvokeModel"],
+                resources=[
+                    f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/{MODEL_ID}",
+                    *[
+                        f"arn:aws:bedrock:{region}::foundation-model/{MODEL_FOUNDATION_ID}"
+                        for region in MODEL_REGIONS
+                    ],
+                ],
+            )
+        )
 
         # Only the bot's Live alias may call this function.
         self.lex_handler_fn.add_permission(

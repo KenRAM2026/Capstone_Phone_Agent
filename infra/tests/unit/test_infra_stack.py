@@ -258,3 +258,43 @@ def test_only_lex_live_alias_can_invoke_lex_handler():
             },
         },
     )
+
+
+def test_lex_handler_can_invoke_only_the_agent_model():
+    app = core.App()
+    stack = InfraStack(app, "infra")
+    template = assertions.Template.from_stack(stack)
+
+    bedrock = []
+    for policy in template.find_resources("AWS::IAM::Policy").values():
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]:
+            actions = statement["Action"]
+            actions = [actions] if isinstance(actions, str) else actions
+            if any(a.startswith("bedrock:") for a in actions):
+                bedrock.append(statement)
+
+    assert len(bedrock) == 1
+    assert bedrock[0]["Action"] == "bedrock:InvokeModel"
+    resources = str(bedrock[0]["Resource"])
+    assert "inference-profile/us.amazon.nova-2-lite-v1:0" in resources
+    assert "foundation-model/amazon.nova-2-lite-v1:0" in resources
+    assert "*" not in resources.replace("::", "")
+
+
+def test_lex_handler_has_model_id_and_time_for_bedrock():
+    app = core.App()
+    stack = InfraStack(app, "infra")
+    template = assertions.Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "lex_handler.handler",
+            "Timeout": 20,
+            "Environment": {
+                "Variables": assertions.Match.object_like(
+                    {"MODEL_ID": "us.amazon.nova-2-lite-v1:0"}
+                )
+            },
+        },
+    )

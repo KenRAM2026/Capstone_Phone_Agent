@@ -2,13 +2,14 @@
 
 Lex calls this on each turn. It runs identify and verify (common/auth.py),
 answers CheckBalance, RecentTransactions, and PaymentStatus at Level 1
-(common/bank_api.py), ends the call on EndCall, tells Lex what to
+(common/bank_api.py), sends open-ended requests at Level 1 to the AI
+agent (common/agent.py), ends the call on EndCall, tells Lex what to
 do next, and sets session attributes that the Connect flow reads:
 - verified = "true" once the caller reaches Level 1
 - escalate = "true" (with escalate_reason) after 3 failed tries
 
 Rules kept here:
-- No LLM is used. This is code only.
+- No LLM before Level 1. Identify and verify are code only.
 - Slot values (card last 4, SSN last 4, date of birth) are never put in
   session attributes, messages, or logs.
 - A failed verify never says which answer was wrong.
@@ -21,7 +22,7 @@ import os
 import boto3
 from botocore.exceptions import ClientError
 
-from common import audit, auth, bank_api, call_state, replies
+from common import agent, audit, auth, bank_api, call_state, replies
 
 CARD = "CardLastFour"
 SSN = "SsnLastFour"
@@ -68,6 +69,17 @@ MSG_PAYMENT = {
 MSG_PAYMENT_CONFIRMATION = " Your confirmation number is {confirmation}."
 MSG_PAYMENT_NONE = "I don't see any payments on your account."
 
+# Agent turns (FallbackIntent at Level 1). Fixed text, never from the model.
+MAX_MISUNDERSTANDINGS = 2
+MSG_UNCLEAR = "Sorry, I didn't catch that. What can I help you with?"
+MSG_MISUNDERSTOOD = "I'm sorry, I'm having trouble understanding."
+MSG_NOT_AVAILABLE = "I'm sorry, I can't make changes to your account by phone yet."
+MSG_TRANSFER = {
+    "caller_request": "Sure.",
+    "upset": "I'm sorry for the trouble.",
+    "out_of_scope": "I'm sorry, I can only help with your credit card account.",
+}
+
 _tables_cache = None
 
 
@@ -85,12 +97,18 @@ def handle(event, tables):
 
     if intent_name == "Authentication":
         return _authentication(event, tables, call_id, state)
+    if intent_name in ("CheckBalance", "RecentTransactions", "PaymentStatus"):
+        # Understood, so misunderstandings are no longer "in a row".
+        if state["verification_level"] >= 1:
+            _reset_misunderstandings(tables, call_id, state)
     if intent_name == "CheckBalance":
         return _check_balance(event, tables, call_id, state)
     if intent_name == "RecentTransactions":
         return _recent_transactions(event, tables, call_id, state)
     if intent_name == "PaymentStatus":
         return _payment_status(event, tables, call_id, state)
+    if intent_name == "FallbackIntent":
+        return _agent_turn(event, tables, call_id, state)
     return _delegate(event)
 
 
@@ -130,8 +148,12 @@ def _authentication(event, tables, call_id, state):
     return _elicit(event, CARD, MSG_CARD_AGAIN, clear=[CARD, SSN, DOB])
 
 
-def _check_balance(event, tables, call_id, state):
-    """Read action, Level 1. Speaks balance, minimum due, and due date."""
+def _check_balance(event, tables, call_id, state, agent_reply=None):
+    """Read action, Level 1. Speaks balance, minimum due, and due date.
+
+    agent_reply: the model's reply with placeholders, used only if it
+    passes agent.safe_reply; otherwise the fixed reply below is used.
+    """
     if state["verification_level"] < 1:
         return _close(event, "Failed", MSG_NOT_VERIFIED)
 
@@ -139,7 +161,10 @@ def _check_balance(event, tables, call_id, state):
     audit.log_event(tables["audit"], call_id, "action_requested", "requested", details=action)
     try:
         balance = bank_api.get_balance(tables, state["customer_id"], state["account_id"])
-        template = MSG_BALANCE_ZERO if balance["balance"] <= 0 else MSG_BALANCE
+        if balance["balance"] <= 0:
+            template = MSG_BALANCE_ZERO
+        else:
+            template = agent.safe_reply("get_balance", agent_reply) or MSG_BALANCE
         message = replies.fill(template, balance)
     except (bank_api.BankApiError, replies.UnfilledPlaceholder, ClientError):
         audit.log_event(tables["audit"], call_id, "action_result", "error", details=action)
@@ -149,20 +174,25 @@ def _check_balance(event, tables, call_id, state):
     return _close(event, "Fulfilled", message)
 
 
-def _recent_transactions(event, tables, call_id, state):
+def _recent_transactions(event, tables, call_id, state, agent_reply=None, agent_count=None):
     """Read action, Level 1. Speaks up to 5 transactions, newest first."""
     if state["verification_level"] < 1:
         return _close(event, "Failed", MSG_NOT_VERIFIED)
 
     slots = event["sessionState"]["intent"].get("slots") or {}
-    asked = _requested_count(_slot_value(slots, COUNT))
+    spoken = agent_count if agent_count is not None else _slot_value(slots, COUNT)
+    asked = _requested_count(spoken)
     count = min(asked, bank_api.MAX_TRANSACTIONS)
 
     action = {"action": "get_recent_transactions"}
     audit.log_event(tables["audit"], call_id, "action_requested", "requested", details=action)
     try:
         transactions = bank_api.get_recent_transactions(tables, state["account_id"], count)
-        message = replies.fill(*_transactions_reply(transactions, capped=asked > count))
+        template = agent.safe_reply("get_recent_transactions", agent_reply)
+        if template and transactions:
+            message = replies.fill(template, _transactions_values(transactions))
+        else:
+            message = replies.fill(*_transactions_reply(transactions, capped=asked > count))
     except (bank_api.BankApiError, replies.UnfilledPlaceholder, ClientError):
         audit.log_event(tables["audit"], call_id, "action_result", "error", details=action)
         return _escalate(event, tables, call_id, "action_failed", MSG_ACTION_FAILED)
@@ -171,7 +201,7 @@ def _recent_transactions(event, tables, call_id, state):
     return _close(event, "Fulfilled", message)
 
 
-def _payment_status(event, tables, call_id, state):
+def _payment_status(event, tables, call_id, state, agent_reply=None):
     """Read action, Level 1. Speaks the most recent payment."""
     if state["verification_level"] < 1:
         return _close(event, "Failed", MSG_NOT_VERIFIED)
@@ -180,7 +210,10 @@ def _payment_status(event, tables, call_id, state):
     audit.log_event(tables["audit"], call_id, "action_requested", "requested", details=action)
     try:
         payment = bank_api.get_latest_payment(tables, state["account_id"])
-        message = replies.fill(*_payment_reply(payment))
+        template, values = _payment_reply(payment)
+        if payment is not None:
+            template = agent.safe_reply("get_latest_payment", agent_reply) or template
+        message = replies.fill(template, values)
     except (bank_api.BankApiError, replies.UnfilledPlaceholder, ClientError):
         audit.log_event(tables["audit"], call_id, "action_result", "error", details=action)
         return _escalate(event, tables, call_id, "action_failed", MSG_ACTION_FAILED)
@@ -199,6 +232,7 @@ def _payment_reply(payment):
     values = {
         "amount": payment["amount"],
         "date": payment["date"],
+        "status": payment["status"],
         # Spoken one character at a time, e.g. "P 4 8 2 1".
         "confirmation": " ".join(c for c in payment["confirmation_number"] if c.isalnum()),
     }
@@ -231,6 +265,76 @@ def _transactions_reply(transactions, capped):
     return template, values
 
 
+def _transactions_values(transactions):
+    """Values for a model reply: {count} and {transactions}, the list read by code."""
+    items = "".join(MSG_TXN_ITEM % (i, i, i) for i in range(1, len(transactions) + 1))
+    _, values = _transactions_reply(transactions, capped=False)
+    return {"count": len(transactions), "transactions": replies.fill(items, values).strip()}
+
+
+def _agent_turn(event, tables, call_id, state):
+    """Open-ended request Lex did not match. Level 1 or higher only.
+
+    The model picks one tool; code checks it and runs it. Below Level 1
+    the model is never called (spec: no LLM until Level 1).
+    """
+    if state["verification_level"] < 1:
+        return _close(event, "Failed", None)
+
+    try:
+        decision = agent.decide(event.get("inputTranscript", ""))
+    except agent.AgentError:
+        return _escalate(event, tables, call_id, "agent_error", MSG_ACTION_FAILED)
+
+    tool = decision["tool"]
+    tool_input = decision["input"]
+    audit.log_event(tables["audit"], call_id, "intent_detected", tool)
+
+    if tool == "unclear":
+        return _misunderstood(event, tables, call_id, state, tool_input.get("question"))
+
+    _reset_misunderstandings(tables, call_id, state)
+    reply = tool_input.get("reply")
+    if tool == "get_balance":
+        return _check_balance(event, tables, call_id, state, agent_reply=reply)
+    if tool == "get_recent_transactions":
+        return _recent_transactions(
+            event, tables, call_id, state, agent_reply=reply, agent_count=tool_input.get("count")
+        )
+    if tool == "get_latest_payment":
+        return _payment_status(event, tables, call_id, state, agent_reply=reply)
+    if tool == "not_available":
+        return _close(event, "Fulfilled", MSG_NOT_AVAILABLE)
+    if tool == "transfer_to_human":
+        reason = tool_input.get("reason")
+        reason = reason if reason in agent.ESCALATE_REASONS else "caller_request"
+        return _escalate(event, tables, call_id, reason, MSG_TRANSFER[reason])
+    # end_call
+    return _end_call(event, tables, call_id)
+
+
+def _misunderstood(event, tables, call_id, state, question):
+    """Count a misunderstanding. 2 in a row escalates; otherwise ask again."""
+    count = state.get("misunderstanding_count", 0) + 1
+    call_state.update_call_state(tables["call_state"], call_id, {"misunderstanding_count": count})
+    if count >= MAX_MISUNDERSTANDINGS:
+        return _escalate(event, tables, call_id, "misunderstood_twice", MSG_MISUNDERSTOOD)
+    return {
+        "sessionState": {
+            "sessionAttributes": _attrs(event),
+            "dialogAction": {"type": "ElicitIntent"},
+        },
+        "messages": [
+            {"contentType": "PlainText", "content": agent.safe_question(question) or MSG_UNCLEAR}
+        ],
+    }
+
+
+def _reset_misunderstandings(tables, call_id, state):
+    if state.get("misunderstanding_count"):
+        call_state.update_call_state(tables["call_state"], call_id, {"misunderstanding_count": 0})
+
+
 def _end_call(event, tables, call_id):
     """Caller said no to "anything else?". Log call_end and clear call state.
 
@@ -239,14 +343,19 @@ def _end_call(event, tables, call_id):
     if call_state.get_call_state(tables["call_state"], call_id) is not None:
         audit.log_event(tables["audit"], call_id, "call_end", "ended")
     call_state.clear_call_state(tables["call_state"], call_id)
-    return _close(event, "Fulfilled", None)
+    # ended tells the Connect flow to say goodbye when the model chose
+    # end_call (the intent is then FallbackIntent, not EndCall).
+    return _close(event, "Fulfilled", None, ended="true")
 
 
 def _escalate(event, tables, call_id, reason, message=MSG_ESCALATE):
     audit.log_event(
         tables["audit"], call_id, "escalation", "escalated", details={"reason": reason}
     )
-    return _close(event, "Failed", message, escalate="true", escalate_reason=reason)
+    # "Fulfilled", not "Failed": Connect sends a Failed intent down its
+    # error branch and would skip the escalate check. escalate="true"
+    # carries the decision.
+    return _close(event, "Fulfilled", message, escalate="true", escalate_reason=reason)
 
 
 # Lex responses
