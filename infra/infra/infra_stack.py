@@ -22,7 +22,8 @@ class InfraStack(Stack):
         self.data_tables = DataTables(self, "DataTables")
         tables = self.data_tables
 
-        # Lex code hook: identify and verify (Level 0 to 1). No LLM.
+        # Lex code hook: identify and verify (Level 0 to 1), then read
+        # actions at Level 1. No LLM.
         self.lex_handler_fn = lambda_.Function(
             self,
             "LexHandlerFunction",
@@ -35,6 +36,7 @@ class InfraStack(Stack):
                 "CUSTOMER_TABLE": tables.customer_table.table_name,
                 "ACCOUNTS_TABLE": tables.accounts_table.table_name,
                 "CARDS_TABLE": tables.cards_table.table_name,
+                "TRANSACTIONS_TABLE": tables.transactions_table.table_name,
                 "AUDIT_LOG_TABLE": tables.audit_log_table.table_name,
             },
         )
@@ -44,6 +46,7 @@ class InfraStack(Stack):
         tables.customer_table.grant_read_data(self.lex_handler_fn)
         tables.accounts_table.grant_read_data(self.lex_handler_fn)
         tables.cards_table.grant_read_data(self.lex_handler_fn)
+        tables.transactions_table.grant_read_data(self.lex_handler_fn)
         tables.call_state_table.grant_read_write_data(self.lex_handler_fn)
         tables.audit_log_table.grant(self.lex_handler_fn, "dynamodb:PutItem")
 
