@@ -128,3 +128,20 @@ def transactions_table(dynamodb):
         ],
         BillingMode="PAY_PER_REQUEST",
     )
+
+
+@pytest.fixture
+def payments_table(dynamodb):
+    """Same keys as PaymentsTable in data_tables.py."""
+    return dynamodb.create_table(
+        TableName="Payments",
+        KeySchema=[
+            {"AttributeName": "account_id", "KeyType": "HASH"},
+            {"AttributeName": "payment_id", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "account_id", "AttributeType": "S"},
+            {"AttributeName": "payment_id", "AttributeType": "S"},
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )

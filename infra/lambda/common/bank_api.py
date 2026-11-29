@@ -78,3 +78,38 @@ def get_recent_transactions(tables, account_id, count):
         ]
     except (KeyError, InvalidOperation, ValueError) as err:
         raise BankApiError("transaction fields are missing or bad") from err
+
+
+def get_latest_payment(tables, account_id):
+    """Return the account's most recent payment by date, or None if none.
+
+    Returns {"date": date, "amount": Decimal, "status": str,
+    "confirmation_number": str}. Payments are keyed by request ID, not
+    date, so every payment on the account is read and the newest picked.
+    Raises BankApiError if there is no account or the newest payment is
+    missing a field.
+    """
+    if not account_id:
+        raise BankApiError("no account for this call")
+
+    items = []
+    query = {"KeyConditionExpression": Key("account_id").eq(account_id)}
+    while True:
+        page = tables["payments"].query(**query)
+        items.extend(page["Items"])
+        if "LastEvaluatedKey" not in page:
+            break
+        query["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    if not items:
+        return None
+
+    try:
+        latest = max(items, key=lambda item: str(item["date"]))
+        return {
+            "date": date.fromisoformat(str(latest["date"])),
+            "amount": Decimal(str(latest["amount"])),
+            "status": str(latest["status"]),
+            "confirmation_number": str(latest["confirmation_number"]),
+        }
+    except (KeyError, InvalidOperation, ValueError) as err:
+        raise BankApiError("payment fields are missing or bad") from err
