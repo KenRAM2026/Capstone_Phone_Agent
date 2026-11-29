@@ -63,6 +63,15 @@
               "shortDisplay": "="
             },
             "value": "RecentTransactions"
+          },
+          {
+            "id": "c582a3ca-7bc9-411f-8c33-6ca165e510b8",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "PaymentStatus"
           }
         ]
       },
@@ -211,6 +220,15 @@
               "Operator": "Equals",
               "Operands": [
                 "RecentTransactions"
+              ]
+            }
+          },
+          {
+            "NextAction": "Checkbalance intent",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "PaymentStatus"
               ]
             }
           }

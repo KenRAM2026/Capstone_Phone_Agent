@@ -1,1 +1,1 @@
-{"name":"Credit-Card-Services-Bot","version":"5","description":"RecentTransactions intent with optional Count slot.","identifier":"YXCBA573C4","errorLogSettings":{"enabled":true},"dataPrivacy":{"childDirected":false},"idleSessionTTLInSeconds":300}
+{"name":"Credit-Card-Services-Bot","version":"6","description":"PaymentStatus intent.","identifier":"YXCBA573C4","errorLogSettings":{"enabled":true},"dataPrivacy":{"childDirected":false},"idleSessionTTLInSeconds":300}
