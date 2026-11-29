@@ -877,3 +877,58 @@ def test_blank_transcript_is_unclear_without_calling_the_model(tables, model, he
     assert fake.calls == 0
     assert action(response) == {"type": "ElicitIntent"}
     assert response["messages"][0]["content"] == lex_handler.MSG_UNCLEAR
+
+
+# Escalation summary
+
+
+def test_escalation_passes_summary_fields_to_connect(tables, model):
+    add_alice_transactions(tables, [3])
+    verify_alice(tables)
+    lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+    lex_handler.handle(lex_event(intent="RecentTransactions"), tables)
+    model("transfer_to_human", {"reason": "caller_request"})
+
+    response = lex_handler.handle(fallback("get me a person"), tables)
+
+    a = attrs(response)
+    assert a["escalate"] == "true"
+    assert a["esc_verification"] == "Level 1 (verified)"
+    assert a["esc_account"] == "ending 3141"
+    assert a["esc_wanted"] == "recent transactions"
+    assert a["esc_actions_done"] == "balance, recent transactions"
+    assert a["esc_whisper"].startswith("Escalation. Verified caller asked for a person.")
+
+
+def test_failed_verification_summary_says_not_verified(tables):
+    lex_handler.handle(lex_event(card="3141"), tables)
+    for _ in range(3):
+        response = lex_handler.handle(lex_event(card="3141", ssn="9999", dob="2000-01-01"), tables)
+
+    a = attrs(response)
+    assert a["esc_verification"] == "not verified"
+    assert a["esc_account"] == "not verified"
+
+
+def test_summary_never_has_answers_or_values(tables, model):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+    verify_alice(tables)
+    lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+    lex_handler.handle(lex_event(intent="PaymentStatus"), tables)
+    model("transfer_to_human", {"reason": "upset"})
+
+    response = lex_handler.handle(fallback("this is ridiculous"), tables)
+
+    summary = str({k: v for k, v in attrs(response).items() if k.startswith("esc_")})
+    for secret in ("4701", "1991-03-08", "2048.30", "2,048.30", "41.00", "75.00", "P-7310", "7 3 1 0", "+1555"):
+        assert secret not in summary
+
+
+def test_failed_action_is_wanted_but_not_done(tables):
+    verify_alice(tables)
+    tables["accounts"].delete_item(Key={"customer_id": "cust-alice", "account_id": "acct-a1"})
+
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert attrs(response)["esc_wanted"] == "balance"
+    assert attrs(response)["esc_actions_done"] == "none"
