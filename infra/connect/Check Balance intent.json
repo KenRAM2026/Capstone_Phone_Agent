@@ -47,7 +47,7 @@
         "lexV2BotAliasName": "Live",
         "conditionMetadata": [
           {
-            "id": "2379f284-431e-45d3-a045-53420f2db3ad",
+            "id": "0d4a7e0b-9d5c-4696-bdee-71fe3cc08fef",
             "operator": {
               "name": "Equals",
               "value": "Equals",
@@ -77,7 +77,7 @@
         "lexV2BotAliasName": "Live",
         "conditionMetadata": [
           {
-            "id": "45406483-10b3-4144-b2e1-cb447ee9aebb",
+            "id": "b2420abd-025f-4dad-985f-2e42fdbd444a",
             "operator": {
               "name": "Equals",
               "value": "Equals",
@@ -98,6 +98,31 @@
         "position": {
           "x": 128.8,
           "y": 76
+        },
+        "isFriendlyName": true
+      },
+      "Check verified": {
+        "position": {
+          "x": 1000,
+          "y": 360
+        },
+        "isFriendlyName": true,
+        "conditionMetadata": [
+          {
+            "id": "363bc8a1-8717-4036-a84e-398323d7f475",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "true"
+          }
+        ]
+      },
+      "Not verified": {
+        "position": {
+          "x": 1300,
+          "y": 600
         },
         "isFriendlyName": true
       }
@@ -197,7 +222,7 @@
         "NextAction": "Error prompt",
         "Conditions": [
           {
-            "NextAction": "Determining the Intent",
+            "NextAction": "Check verified",
             "Condition": {
               "Operator": "Equals",
               "Operands": [
@@ -243,6 +268,49 @@
       "Type": "UpdateFlowLoggingBehavior",
       "Transitions": {
         "NextAction": "Greeting"
+      }
+    },
+    {
+      "Identifier": "Check verified",
+      "Type": "Compare",
+      "Parameters": {
+        "ComparisonValue": "$.Lex.SessionAttributes.verified"
+      },
+      "Transitions": {
+        "NextAction": "Not verified",
+        "Conditions": [
+          {
+            "NextAction": "Determining the Intent",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "true"
+              ]
+            }
+          }
+        ],
+        "Errors": [
+          {
+            "NextAction": "Not verified",
+            "ErrorType": "NoMatchingCondition"
+          }
+        ]
+      }
+    },
+    {
+      "Identifier": "Not verified",
+      "Type": "MessageParticipant",
+      "Parameters": {
+        "Text": "Please call back to speak with a representative. Goodbye."
+      },
+      "Transitions": {
+        "NextAction": "ced216fe-0434-463c-bbea-fa1fefbc66f0",
+        "Errors": [
+          {
+            "NextAction": "ced216fe-0434-463c-bbea-fa1fefbc66f0",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
       }
     }
   ]
