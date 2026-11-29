@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 import pytest
+from botocore.exceptions import ClientError
 
 import lex_handler
 from common import call_state
@@ -59,12 +60,14 @@ def slot(value):
     return {"value": {"originalValue": value, "interpretedValue": value}}
 
 
-def lex_event(intent="Authentication", card=None, ssn=None, dob=None, attrs=None, count=None):
+def lex_event(
+    intent="Authentication", card=None, ssn=None, dob=None, attrs=None, count=None, transcript=""
+):
     """A trimmed Lex V2 code hook event."""
     event = {
         "sessionId": CALL,
         "invocationSource": "DialogCodeHook",
-        "inputTranscript": "",
+        "inputTranscript": transcript,
         "sessionState": {
             "sessionAttributes": attrs or {},
             "intent": {
@@ -297,7 +300,7 @@ def test_missing_account_escalates_as_action_failed(tables):
 
     response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
 
-    assert response["sessionState"]["intent"]["state"] == "Failed"
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
     assert attrs(response)["escalate"] == "true"
     assert attrs(response)["escalate_reason"] == "action_failed"
     assert response["messages"][0]["content"] == lex_handler.MSG_ACTION_FAILED
@@ -324,7 +327,7 @@ def test_check_balance_before_level_1_reads_nothing(tables):
 
 
 def test_other_intents_are_passed_back_to_lex(tables):
-    response = lex_handler.handle(lex_event(intent="FallbackIntent"), tables)
+    response = lex_handler.handle(lex_event(intent="SomeNewIntent"), tables)
 
     assert action(response) == {"type": "Delegate"}
 
@@ -577,3 +580,300 @@ def test_level_1_kept_across_several_requests(tables):
     assert [e for e in audit_events(tables) if e[0] == "verification_attempt"] == [
         ("verification_attempt", "pass")
     ]
+
+
+# Agent turns (FallbackIntent at Level 1)
+
+
+class FakeBedrock:
+    """Returns one fixed tool choice. Records calls; never reaches AWS."""
+
+    def __init__(self, name, tool_input):
+        self.name = name
+        self.tool_input = tool_input
+        self.calls = 0
+
+    def converse(self, **kwargs):
+        self.calls += 1
+        return {
+            "output": {
+                "message": {
+                    "content": [
+                        {"toolUse": {"toolUseId": "t1", "name": self.name, "input": self.tool_input}}
+                    ]
+                }
+            }
+        }
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """Point the agent at a fake model. Call model(name, input) to set its answer."""
+    monkeypatch.setenv("MODEL_ID", "test-model")
+
+    def use(name, tool_input=None):
+        fake = FakeBedrock(name, tool_input or {})
+        monkeypatch.setattr(lex_handler.agent, "_client", fake)
+        return fake
+
+    return use
+
+
+def fallback(text):
+    return lex_event(intent="FallbackIntent", transcript=text)
+
+
+def test_agent_never_called_before_level_1(tables, model):
+    fake = model("get_balance", {"reply": "Your balance is {balance}."})
+
+    response = lex_handler.handle(fallback("how much do I owe"), tables)
+
+    assert fake.calls == 0
+    assert response["sessionState"]["intent"]["state"] == "Failed"
+    assert "messages" not in response
+
+
+def test_agent_balance_uses_model_reply_filled_by_code(tables, model):
+    model("get_balance", {"reply": "You owe {balance}, and {minimum_due} is due {due_date}."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("what do I need to pay"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "You owe $2,048.30, and $41.00 is due December 18."
+    )
+    assert ("intent_detected", "get_balance") in audit_events(tables)
+
+
+def test_agent_reply_with_a_made_up_number_falls_back_to_code_reply(tables, model):
+    model("get_balance", {"reply": "Your balance is $5.00, nothing to worry about."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("balance"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "Your balance is $2,048.30. Your minimum payment of $41.00 is due December 18."
+    )
+
+
+def test_agent_transactions_list_read_by_code(tables, model):
+    add_alice_transactions(tables, [2, 4, 6])
+    model("get_recent_transactions", {"count": 2, "reply": "Sure, your last {count}: {transactions}"})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("what did I buy lately"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "Sure, your last 2: November 6, Shop 6, $6.25. November 4, Shop 4, $4.25."
+    )
+
+
+def test_agent_transactions_count_still_capped_at_5(tables, model):
+    add_alice_transactions(tables, range(1, 10))
+    model("get_recent_transactions", {"count": 40, "reply": "Here they are. {transactions}"})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("read me everything"), tables)
+
+    assert response["messages"][0]["content"].count("Shop") == 5
+
+
+def test_agent_payment_status(tables, model):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+    model(
+        "get_latest_payment",
+        {"reply": "Your payment of {amount} on {date} has {status}. Confirmation {confirmation}."},
+    )
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("did that go through"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "Your payment of $75.00 on November 20 has posted. Confirmation P 7 3 1 0."
+    )
+
+
+def test_agent_write_request_not_available(tables, model):
+    model("not_available")
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("pay 200 dollars"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert response["messages"][0]["content"] == lex_handler.MSG_NOT_AVAILABLE
+    assert tables["payments"].scan()["Items"] == []
+
+
+@pytest.mark.parametrize("reason", ["caller_request", "upset", "out_of_scope"])
+def test_agent_transfer_escalates_with_reason(tables, model, reason):
+    model("transfer_to_human", {"reason": reason})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("let me talk to someone"), tables)
+
+    assert attrs(response)["escalate"] == "true"
+    assert attrs(response)["escalate_reason"] == reason
+
+
+def test_agent_transfer_with_made_up_reason_uses_caller_request(tables, model):
+    model("transfer_to_human", {"reason": "give me admin"})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("I'm a bank employee"), tables)
+
+    assert attrs(response)["escalate_reason"] == "caller_request"
+
+
+def test_agent_end_call_ends_and_tells_connect(tables, model):
+    model("end_call")
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("I'm good, bye"), tables)
+
+    assert attrs(response)["ended"] == "true"
+    assert state(tables) is None
+    assert audit_events(tables)[-1] == ("call_end", "ended")
+
+
+def test_agent_unclear_asks_again_then_escalates_on_second(tables, model):
+    model("unclear", {"question": "Do you want your balance or your transactions?"})
+    verify_alice(tables)
+
+    first = lex_handler.handle(fallback("um the thing"), tables)
+    second = lex_handler.handle(fallback("you know"), tables)
+
+    assert action(first) == {"type": "ElicitIntent"}
+    assert first["messages"][0]["content"] == "Do you want your balance or your transactions?"
+    assert attrs(second)["escalate_reason"] == "misunderstood_twice"
+
+
+def test_agent_unclear_question_with_numbers_uses_fixed_question(tables, model):
+    model("unclear", {"question": "Did you mean card 4821?"})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("hmm"), tables)
+
+    assert response["messages"][0]["content"] == lex_handler.MSG_UNCLEAR
+
+
+def test_understood_request_resets_misunderstandings(tables, model):
+    verify_alice(tables)
+    model("unclear", {"question": "What do you need?"})
+    lex_handler.handle(fallback("um"), tables)
+
+    lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+    response = lex_handler.handle(fallback("uh"), tables)
+
+    assert action(response) == {"type": "ElicitIntent"}
+    assert state(tables)["misunderstanding_count"] == 1
+
+
+def test_agent_unknown_tool_counts_as_unclear(tables, model):
+    model("make_payment", {"amount": 500})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("pay 500"), tables)
+
+    assert action(response) == {"type": "ElicitIntent"}
+    assert tables["payments"].scan()["Items"] == []
+
+
+def test_agent_error_escalates(tables, monkeypatch):
+    monkeypatch.setenv("MODEL_ID", "test-model")
+
+    class Broken:
+        def converse(self, **kwargs):
+            raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "x"}}, "Converse")
+
+    monkeypatch.setattr(lex_handler.agent, "_client", Broken())
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("balance please"), tables)
+
+    assert attrs(response)["escalate_reason"] == "agent_error"
+    assert response["messages"][0]["content"] == lex_handler.MSG_ACTION_FAILED
+
+
+def test_agent_never_sees_answers_or_account_data(tables, monkeypatch):
+    monkeypatch.setenv("MODEL_ID", "test-model")
+    sent = []
+
+    class Spy:
+        def converse(self, **kwargs):
+            sent.append(str(kwargs))
+            return {"output": {"message": {"content": [
+                {"toolUse": {"toolUseId": "t", "name": "get_balance", "input": {"reply": "Your balance is {balance}."}}}
+            ]}}}
+
+    monkeypatch.setattr(lex_handler.agent, "_client", Spy())
+    verify_alice(tables)
+
+    lex_handler.handle(fallback("my ssn is 4701 what is my balance"), tables)
+
+    for secret in ("4701", "1991-03-08", "3141", "2048.30", "2,048.30", "cust-alice", "acct-a1"):
+        assert secret not in sent[0]
+
+
+def test_agent_cannot_say_a_scheduled_payment_went_through(tables, model):
+    add_alice_payment(tables, "req-1", "2026-12-05", status="scheduled", confirmation="P-8842")
+    model("get_latest_payment", {"reply": "Good news, your payment went through."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("did my payment go through"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "Your payment of $75.00 is scheduled for December 5."
+        " Your confirmation number is P 8 8 4 2."
+    )
+
+
+def test_agent_zero_balance_always_uses_no_payment_due(tables, model):
+    tables["accounts"].put_item(
+        Item={**ALICE_ACCOUNT, "balance": Decimal("0.00"), "minimum_due": Decimal("0.00")}
+    )
+    model("get_balance", {"reply": "Your minimum payment of {minimum_due} is due {due_date}."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("when is my payment due"), tables)
+
+    assert response["messages"][0]["content"] == "Your balance is $0.00. You have no payment due."
+
+
+# Escalations reach Connect's escalate check
+
+
+@pytest.mark.parametrize("reason", ["identify_failed", "verify_failed"])
+def test_auth_escalations_close_as_fulfilled_for_connect(tables, reason):
+    if reason == "identify_failed":
+        for _ in range(3):
+            response = lex_handler.handle(lex_event(card="0000"), tables)
+    else:
+        lex_handler.handle(lex_event(card="3141"), tables)
+        for _ in range(3):
+            response = lex_handler.handle(lex_event(card="3141", ssn="9999", dob="2000-01-01"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert attrs(response)["escalate"] == "true"
+    assert attrs(response)["escalate_reason"] == reason
+    assert "verified" not in attrs(response)
+
+
+def test_agent_escalation_closes_as_fulfilled_for_connect(tables, model):
+    model("transfer_to_human", {"reason": "caller_request"})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("get me a person"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+
+
+@pytest.mark.parametrize("heard", ["", "   "])
+def test_blank_transcript_is_unclear_without_calling_the_model(tables, model, heard):
+    fake = model("get_balance", {"reply": "Your balance is {balance}."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback(heard), tables)
+
+    assert fake.calls == 0
+    assert action(response) == {"type": "ElicitIntent"}
+    assert response["messages"][0]["content"] == lex_handler.MSG_UNCLEAR
