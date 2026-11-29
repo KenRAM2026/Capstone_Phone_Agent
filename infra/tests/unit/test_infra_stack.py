@@ -187,11 +187,33 @@ def test_lex_handler_function_and_table_names():
                     "CUSTOMER_TABLE": assertions.Match.any_value(),
                     "ACCOUNTS_TABLE": assertions.Match.any_value(),
                     "CARDS_TABLE": assertions.Match.any_value(),
+                    "TRANSACTIONS_TABLE": assertions.Match.any_value(),
                     "AUDIT_LOG_TABLE": assertions.Match.any_value(),
                 }
             },
         },
     )
+
+
+def test_lex_handler_can_only_read_transactions():
+    app = core.App()
+    stack = InfraStack(app, "infra")
+    template = assertions.Template.from_stack(stack)
+
+    actions = set()
+    for policy in template.find_resources("AWS::IAM::Policy").values():
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]:
+            if "TransactionsTable" in str(statement.get("Resource")):
+                found = statement["Action"]
+                actions.update([found] if isinstance(found, str) else found)
+
+    assert "dynamodb:Query" in actions
+    assert not actions & {
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem",
+    }
 
 
 def test_only_lex_live_alias_can_invoke_lex_handler():

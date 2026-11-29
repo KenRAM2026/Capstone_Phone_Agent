@@ -11,6 +11,11 @@ before calling them.
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
+from boto3.dynamodb.conditions import Key
+
+# Spec limit 8: recent transactions read at most 5 items.
+MAX_TRANSACTIONS = 5
+
 
 class BankApiError(Exception):
     """The data an action needs is missing or not usable."""
@@ -41,3 +46,35 @@ def get_balance(tables, customer_id, account_id):
         }
     except (KeyError, InvalidOperation, ValueError) as err:
         raise BankApiError("account balance fields are missing or bad") from err
+
+
+def get_recent_transactions(tables, account_id, count):
+    """Return up to `count` transactions, newest first, never more than 5.
+
+    Each is {"date": date, "merchant": str, "amount": Decimal, "status": str}.
+    An account with no transactions returns []. Raises BankApiError if
+    there is no account or a transaction is missing a field.
+    """
+    if not account_id:
+        raise BankApiError("no account for this call")
+    count = max(1, min(int(count), MAX_TRANSACTIONS))
+
+    items = tables["transactions"].query(
+        KeyConditionExpression=Key("account_id").eq(account_id),
+        ScanIndexForward=False,
+        Limit=count,
+    )["Items"]
+
+    try:
+        return [
+            {
+                # The sort key starts with the date (YYYY-MM-DD#txn id).
+                "date": date.fromisoformat(str(item["date_txn_id"])[:10]),
+                "merchant": str(item["merchant"]),
+                "amount": Decimal(str(item["amount"])),
+                "status": str(item["status"]),
+            }
+            for item in items[:MAX_TRANSACTIONS]
+        ]
+    except (KeyError, InvalidOperation, ValueError) as err:
+        raise BankApiError("transaction fields are missing or bad") from err

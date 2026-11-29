@@ -24,7 +24,14 @@ ALICE_ACCOUNT = {
 
 
 @pytest.fixture
-def tables(call_state_table, customer_table, accounts_table, cards_table, audit_log_table):
+def tables(
+    call_state_table,
+    customer_table,
+    accounts_table,
+    cards_table,
+    transactions_table,
+    audit_log_table,
+):
     customer_table.put_item(Item=ALICE)
     accounts_table.put_item(Item=ALICE_ACCOUNT)
     cards_table.put_item(
@@ -41,6 +48,7 @@ def tables(call_state_table, customer_table, accounts_table, cards_table, audit_
         "customer": customer_table,
         "accounts": accounts_table,
         "cards": cards_table,
+        "transactions": transactions_table,
         "audit": audit_log_table,
     }
 
@@ -49,9 +57,9 @@ def slot(value):
     return {"value": {"originalValue": value, "interpretedValue": value}}
 
 
-def lex_event(intent="Authentication", card=None, ssn=None, dob=None, attrs=None):
+def lex_event(intent="Authentication", card=None, ssn=None, dob=None, attrs=None, count=None):
     """A trimmed Lex V2 code hook event."""
-    return {
+    event = {
         "sessionId": CALL,
         "invocationSource": "DialogCodeHook",
         "inputTranscript": "",
@@ -68,6 +76,9 @@ def lex_event(intent="Authentication", card=None, ssn=None, dob=None, attrs=None
             },
         },
     }
+    if intent == "RecentTransactions":
+        event["sessionState"]["intent"]["slots"] = {"Count": slot(count) if count else None}
+    return event
 
 
 def action(response):
@@ -314,3 +325,117 @@ def test_other_intents_are_passed_back_to_lex(tables):
     response = lex_handler.handle(lex_event(intent="FallbackIntent"), tables)
 
     assert action(response) == {"type": "Delegate"}
+
+
+# RecentTransactions
+
+
+def add_alice_transactions(tables, days):
+    """One fake purchase per day of November 2026."""
+    for day in days:
+        tables["transactions"].put_item(
+            Item={
+                "account_id": "acct-a1",
+                "date_txn_id": f"2026-11-{day:02d}#txn-{day}",
+                "transaction_id": f"txn-{day}",
+                "merchant": f"Shop {day}",
+                "amount": Decimal(f"{day}.25"),
+                "status": "posted",
+            }
+        )
+
+
+def test_transactions_refused_before_level_1(tables):
+    add_alice_transactions(tables, [1])
+
+    response = lex_handler.handle(lex_event(intent="RecentTransactions"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Failed"
+    assert "$" not in response["messages"][0]["content"]
+
+
+def test_transactions_default_is_last_3_newest_first(tables):
+    add_alice_transactions(tables, [2, 4, 6, 8])
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="RecentTransactions"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert response["messages"][0]["content"] == (
+        "Here are your last 3 transactions."
+        " November 8, Shop 8, $8.25."
+        " November 6, Shop 6, $6.25."
+        " November 4, Shop 4, $4.25."
+    )
+
+
+def test_transactions_caller_can_ask_for_fewer(tables):
+    add_alice_transactions(tables, [2, 4, 6])
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="RecentTransactions", count="1"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "Here is your most recent transaction. November 6, Shop 6, $6.25."
+    )
+
+
+def test_transactions_more_than_5_reads_5_and_says_so(tables):
+    add_alice_transactions(tables, range(1, 9))
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="RecentTransactions", count="10"), tables)
+
+    content = response["messages"][0]["content"]
+    assert content.startswith("I can read up to 5 at a time. Here are your last 5 transactions.")
+    assert content.count("Shop") == 5
+
+
+def test_transactions_fewer_on_file_than_asked(tables):
+    add_alice_transactions(tables, [3, 5])
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="RecentTransactions", count="5"), tables)
+
+    assert response["messages"][0]["content"].startswith("Here are your last 2 transactions.")
+
+
+@pytest.mark.parametrize("spoken", ["0", "-2", "lots", "inf"])
+def test_transactions_bad_count_uses_default(tables, spoken):
+    add_alice_transactions(tables, range(1, 6))
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="RecentTransactions", count=spoken), tables)
+
+    assert response["messages"][0]["content"].startswith("Here are your last 3 transactions.")
+
+
+def test_no_transactions_says_so(tables):
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="RecentTransactions"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert response["messages"][0]["content"] == "You don't have any recent transactions."
+
+
+def test_transactions_are_audited(tables):
+    add_alice_transactions(tables, [1])
+    verify_alice(tables)
+
+    lex_handler.handle(lex_event(intent="RecentTransactions"), tables)
+
+    events = audit_events(tables)
+    assert events[-2:] == [("action_requested", "requested"), ("action_result", "success")]
+
+
+def test_bad_transaction_escalates_as_action_failed(tables):
+    tables["transactions"].put_item(
+        Item={"account_id": "acct-a1", "date_txn_id": "2026-11-05#txn-x", "merchant": "Shop"}
+    )
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="RecentTransactions"), tables)
+
+    assert attrs(response)["escalate_reason"] == "action_failed"
+    assert ("action_result", "error") in audit_events(tables)
