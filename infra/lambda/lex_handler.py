@@ -1,8 +1,8 @@
 """Lex V2 code hook for Credit-Card-Services-Bot.
 
 Lex calls this on each turn. It runs identify and verify (common/auth.py),
-tells Lex what to do next, and sets session attributes that the Connect
-flow reads:
+answers CheckBalance at Level 1 (common/bank_api.py), tells Lex what to
+do next, and sets session attributes that the Connect flow reads:
 - verified = "true" once the caller reaches Level 1
 - escalate = "true" (with escalate_reason) after 3 failed tries
 
@@ -20,7 +20,7 @@ import os
 import boto3
 from botocore.exceptions import ClientError
 
-from common import audit, auth, call_state
+from common import audit, auth, bank_api, call_state, replies
 
 CARD = "CardLastFour"
 SSN = "SsnLastFour"
@@ -41,7 +41,15 @@ MSG_VERIFY_RETRY = (
 MSG_VERIFIED = "Thank you, you're verified."
 MSG_ESCALATE = "I'm sorry, I wasn't able to verify your account."
 MSG_NOT_VERIFIED = "I need to verify your identity before I can help with that."
-MSG_BALANCE_SOON = "You're verified. Balance details aren't available yet."
+MSG_ACTION_FAILED = "I'm sorry, I can't get that information right now."
+
+# Numbers are never written here. Code fills each {placeholder} from the
+# Accounts table (common/replies.py).
+MSG_BALANCE = (
+    "Your balance is {balance}. "
+    "Your minimum payment of {minimum_due} is due {due_date}."
+)
+MSG_BALANCE_ZERO = "Your balance is {balance}. You have no payment due."
 
 _tables_cache = None
 
@@ -59,7 +67,7 @@ def handle(event, tables):
     if intent_name == "Authentication":
         return _authentication(event, tables, call_id, state)
     if intent_name == "CheckBalance":
-        return _check_balance(event, state)
+        return _check_balance(event, tables, call_id, state)
     return _delegate(event)
 
 
@@ -99,18 +107,30 @@ def _authentication(event, tables, call_id, state):
     return _elicit(event, CARD, MSG_CARD_AGAIN, clear=[CARD, SSN, DOB])
 
 
-def _check_balance(event, state):
+def _check_balance(event, tables, call_id, state):
+    """Read action, Level 1. Speaks balance, minimum due, and due date."""
     if state["verification_level"] < 1:
         return _close(event, "Failed", MSG_NOT_VERIFIED)
-    # Real balance comes with the read actions feature.
-    return _close(event, "Fulfilled", MSG_BALANCE_SOON)
+
+    action = {"action": "get_balance"}
+    audit.log_event(tables["audit"], call_id, "action_requested", "requested", details=action)
+    try:
+        balance = bank_api.get_balance(tables, state["customer_id"], state["account_id"])
+        template = MSG_BALANCE_ZERO if balance["balance"] <= 0 else MSG_BALANCE
+        message = replies.fill(template, balance)
+    except (bank_api.BankApiError, replies.UnfilledPlaceholder, ClientError):
+        audit.log_event(tables["audit"], call_id, "action_result", "error", details=action)
+        return _escalate(event, tables, call_id, "action_failed", MSG_ACTION_FAILED)
+
+    audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
+    return _close(event, "Fulfilled", message)
 
 
-def _escalate(event, tables, call_id, reason):
+def _escalate(event, tables, call_id, reason, message=MSG_ESCALATE):
     audit.log_event(
         tables["audit"], call_id, "escalation", "escalated", details={"reason": reason}
     )
-    return _close(event, "Failed", MSG_ESCALATE, escalate="true", escalate_reason=reason)
+    return _close(event, "Failed", message, escalate="true", escalate_reason=reason)
 
 
 # Lex responses
