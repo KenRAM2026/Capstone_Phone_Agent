@@ -47,7 +47,7 @@
         "lexV2BotAliasName": "Live",
         "conditionMetadata": [
           {
-            "id": "0d4a7e0b-9d5c-4696-bdee-71fe3cc08fef",
+            "id": "a2c4bc81-893b-4f50-93f7-c3120096d221",
             "operator": {
               "name": "Equals",
               "value": "Equals",
@@ -56,7 +56,7 @@
             "value": "CheckBalance"
           },
           {
-            "id": "a31d46db-3d01-46c3-8703-12b59bb01d3d",
+            "id": "cba041b2-4fe8-44e9-83b4-eec21f7f1e91",
             "operator": {
               "name": "Equals",
               "value": "Equals",
@@ -65,13 +65,22 @@
             "value": "RecentTransactions"
           },
           {
-            "id": "c582a3ca-7bc9-411f-8c33-6ca165e510b8",
+            "id": "8e59aac3-04fa-4be2-9d71-12e3e97760de",
             "operator": {
               "name": "Equals",
               "value": "Equals",
               "shortDisplay": "="
             },
             "value": "PaymentStatus"
+          },
+          {
+            "id": "20532d1b-4113-4c93-872c-bff23cf8633b",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "EndCall"
           }
         ]
       },
@@ -143,6 +152,90 @@
           "y": 600
         },
         "isFriendlyName": true
+      },
+      "Check escalate": {
+        "position": {
+          "x": 1300,
+          "y": -200
+        },
+        "isFriendlyName": true,
+        "conditionMetadata": [
+          {
+            "id": "6892546c-79c8-49c6-9fed-75772be2c144",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "true"
+          }
+        ]
+      },
+      "Anything else": {
+        "position": {
+          "x": 1600,
+          "y": -200
+        },
+        "isFriendlyName": true,
+        "parameters": {
+          "LexV2Bot": {
+            "AliasArn": {
+              "displayName": "Live",
+              "useLexBotDropdown": true,
+              "lexV2BotName": "Credit-Card-Services-Bot"
+            }
+          }
+        },
+        "useLexBotDropdown": true,
+        "lexV2BotName": "Credit-Card-Services-Bot",
+        "lexV2BotAliasName": "Live",
+        "conditionMetadata": [
+          {
+            "id": "10cb5db0-b590-4ab8-9aac-56e4f614a78b",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "CheckBalance"
+          },
+          {
+            "id": "be7bda0c-beb8-4c53-84d4-3084917f25ff",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "RecentTransactions"
+          },
+          {
+            "id": "b3e432e4-1c8c-4359-9c51-8b529f071ff6",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "PaymentStatus"
+          },
+          {
+            "id": "a13e84ee-b681-4e66-bb98-7dbfad42d510",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "MoreHelp"
+          },
+          {
+            "id": "c2bee4e4-b262-46b0-88d0-47081c91880f",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "EndCall"
+          }
+        ]
       }
     },
     "Annotations": [],
@@ -206,7 +299,7 @@
         "NextAction": "Error prompt",
         "Conditions": [
           {
-            "NextAction": "Checkbalance intent",
+            "NextAction": "Check escalate",
             "Condition": {
               "Operator": "Equals",
               "Operands": [
@@ -215,7 +308,7 @@
             }
           },
           {
-            "NextAction": "Checkbalance intent",
+            "NextAction": "Check escalate",
             "Condition": {
               "Operator": "Equals",
               "Operands": [
@@ -224,11 +317,20 @@
             }
           },
           {
-            "NextAction": "Checkbalance intent",
+            "NextAction": "Check escalate",
             "Condition": {
               "Operator": "Equals",
               "Operands": [
                 "PaymentStatus"
+              ]
+            }
+          },
+          {
+            "NextAction": "Checkbalance intent",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "EndCall"
               ]
             }
           }
@@ -344,6 +446,103 @@
         "Errors": [
           {
             "NextAction": "ced216fe-0434-463c-bbea-fa1fefbc66f0",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Identifier": "Check escalate",
+      "Type": "Compare",
+      "Parameters": {
+        "ComparisonValue": "$.Lex.SessionAttributes.escalate"
+      },
+      "Transitions": {
+        "NextAction": "Anything else",
+        "Conditions": [
+          {
+            "NextAction": "Not verified",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "true"
+              ]
+            }
+          }
+        ],
+        "Errors": [
+          {
+            "NextAction": "Anything else",
+            "ErrorType": "NoMatchingCondition"
+          }
+        ]
+      }
+    },
+    {
+      "Identifier": "Anything else",
+      "Type": "ConnectParticipantWithLexBot",
+      "Parameters": {
+        "Text": "Is there anything else I can help you with?",
+        "LexV2Bot": {
+          "AliasArn": "arn:aws:lex:us-west-2:<ACCOUNT_ID>:bot-alias/YXCBA573C4/7LOKARCTUM"
+        }
+      },
+      "Transitions": {
+        "NextAction": "Error prompt",
+        "Conditions": [
+          {
+            "NextAction": "Check escalate",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "CheckBalance"
+              ]
+            }
+          },
+          {
+            "NextAction": "Check escalate",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "RecentTransactions"
+              ]
+            }
+          },
+          {
+            "NextAction": "Check escalate",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "PaymentStatus"
+              ]
+            }
+          },
+          {
+            "NextAction": "Determining the Intent",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "MoreHelp"
+              ]
+            }
+          },
+          {
+            "NextAction": "Checkbalance intent",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "EndCall"
+              ]
+            }
+          }
+        ],
+        "Errors": [
+          {
+            "NextAction": "Error prompt",
+            "ErrorType": "NoMatchingCondition"
+          },
+          {
+            "NextAction": "Error prompt",
             "ErrorType": "NoMatchingError"
           }
         ]
