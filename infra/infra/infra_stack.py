@@ -37,6 +37,7 @@ class InfraStack(Stack):
                 "ACCOUNTS_TABLE": tables.accounts_table.table_name,
                 "CARDS_TABLE": tables.cards_table.table_name,
                 "TRANSACTIONS_TABLE": tables.transactions_table.table_name,
+                "PAYMENTS_TABLE": tables.payments_table.table_name,
                 "AUDIT_LOG_TABLE": tables.audit_log_table.table_name,
             },
         )
@@ -47,6 +48,7 @@ class InfraStack(Stack):
         tables.accounts_table.grant_read_data(self.lex_handler_fn)
         tables.cards_table.grant_read_data(self.lex_handler_fn)
         tables.transactions_table.grant_read_data(self.lex_handler_fn)
+        tables.payments_table.grant_read_data(self.lex_handler_fn)
         tables.call_state_table.grant_read_write_data(self.lex_handler_fn)
         tables.audit_log_table.grant(self.lex_handler_fn, "dynamodb:PutItem")
 

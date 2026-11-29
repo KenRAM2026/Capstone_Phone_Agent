@@ -17,9 +17,13 @@ ACCOUNT = {
 
 
 @pytest.fixture
-def tables(accounts_table, transactions_table):
+def tables(accounts_table, transactions_table, payments_table):
     accounts_table.put_item(Item=ACCOUNT)
-    return {"accounts": accounts_table, "transactions": transactions_table}
+    return {
+        "accounts": accounts_table,
+        "transactions": transactions_table,
+        "payments": payments_table,
+    }
 
 
 def add_transactions(tables, days, account_id="acct-e1"):
@@ -142,3 +146,57 @@ def test_recent_transactions_missing_field_raises(tables):
 
     with pytest.raises(bank_api.BankApiError):
         bank_api.get_recent_transactions(tables, "acct-e1", 3)
+
+
+# get_latest_payment
+
+
+def add_payment(tables, payment_id, day, status="posted", account_id="acct-e1"):
+    tables["payments"].put_item(
+        Item={
+            "account_id": account_id,
+            "payment_id": payment_id,
+            "date": f"2026-11-{day:02d}",
+            "amount": Decimal(f"{day}.50"),
+            "status": status,
+            "confirmation_number": f"P{day:04d}",
+            "request_id": payment_id,
+        }
+    )
+
+
+def test_latest_payment_picks_newest_date_not_key_order(tables):
+    add_payment(tables, "req-zzz", 3)
+    add_payment(tables, "req-aaa", 20, status="scheduled")
+    add_payment(tables, "req-mmm", 11)
+
+    assert bank_api.get_latest_payment(tables, "acct-e1") == {
+        "date": date(2026, 11, 20),
+        "amount": Decimal("20.50"),
+        "status": "scheduled",
+        "confirmation_number": "P0020",
+    }
+
+
+def test_latest_payment_none_on_file(tables):
+    assert bank_api.get_latest_payment(tables, "acct-e1") is None
+
+
+def test_latest_payment_only_this_account(tables):
+    add_payment(tables, "req-1", 5, account_id="acct-other")
+
+    assert bank_api.get_latest_payment(tables, "acct-e1") is None
+
+
+def test_latest_payment_without_account_raises(tables):
+    with pytest.raises(bank_api.BankApiError):
+        bank_api.get_latest_payment(tables, None)
+
+
+def test_latest_payment_missing_field_raises(tables):
+    tables["payments"].put_item(
+        Item={"account_id": "acct-e1", "payment_id": "req-x", "date": "2026-11-05"}
+    )
+
+    with pytest.raises(bank_api.BankApiError):
+        bank_api.get_latest_payment(tables, "acct-e1")
