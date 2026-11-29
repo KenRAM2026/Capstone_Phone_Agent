@@ -1,7 +1,7 @@
 """Lex V2 code hook for Credit-Card-Services-Bot.
 
 Lex calls this on each turn. It runs identify and verify (common/auth.py),
-answers CheckBalance and RecentTransactions at Level 1
+answers CheckBalance, RecentTransactions, and PaymentStatus at Level 1
 (common/bank_api.py), tells Lex what to
 do next, and sets session attributes that the Connect flow reads:
 - verified = "true" once the caller reaches Level 1
@@ -60,6 +60,14 @@ MSG_TXN_CAPPED = "I can read up to {max} at a time. "
 MSG_TXN_ITEM = " {date_%d}, {merchant_%d}, {amount_%d}."
 MSG_TXN_NONE = "You don't have any recent transactions."
 
+# One sentence per payment status. Any other status blocks the reply.
+MSG_PAYMENT = {
+    "posted": "Your payment of {amount} on {date} has posted.",
+    "scheduled": "Your payment of {amount} is scheduled for {date}.",
+}
+MSG_PAYMENT_CONFIRMATION = " Your confirmation number is {confirmation}."
+MSG_PAYMENT_NONE = "I don't see any payments on your account."
+
 _tables_cache = None
 
 
@@ -79,6 +87,8 @@ def handle(event, tables):
         return _check_balance(event, tables, call_id, state)
     if intent_name == "RecentTransactions":
         return _recent_transactions(event, tables, call_id, state)
+    if intent_name == "PaymentStatus":
+        return _payment_status(event, tables, call_id, state)
     return _delegate(event)
 
 
@@ -157,6 +167,42 @@ def _recent_transactions(event, tables, call_id, state):
 
     audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
     return _close(event, "Fulfilled", message)
+
+
+def _payment_status(event, tables, call_id, state):
+    """Read action, Level 1. Speaks the most recent payment."""
+    if state["verification_level"] < 1:
+        return _close(event, "Failed", MSG_NOT_VERIFIED)
+
+    action = {"action": "get_latest_payment"}
+    audit.log_event(tables["audit"], call_id, "action_requested", "requested", details=action)
+    try:
+        payment = bank_api.get_latest_payment(tables, state["account_id"])
+        message = replies.fill(*_payment_reply(payment))
+    except (bank_api.BankApiError, replies.UnfilledPlaceholder, ClientError):
+        audit.log_event(tables["audit"], call_id, "action_result", "error", details=action)
+        return _escalate(event, tables, call_id, "action_failed", MSG_ACTION_FAILED)
+
+    audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
+    return _close(event, "Fulfilled", message)
+
+
+def _payment_reply(payment):
+    """Build the reply template and its values. No numbers are written here."""
+    if payment is None:
+        return MSG_PAYMENT_NONE, {}
+    template = MSG_PAYMENT.get(payment["status"])
+    if template is None:
+        raise bank_api.BankApiError("unknown payment status")
+    values = {
+        "amount": payment["amount"],
+        "date": payment["date"],
+        # Spoken one character at a time, e.g. "P 4 8 2 1".
+        "confirmation": " ".join(c for c in payment["confirmation_number"] if c.isalnum()),
+    }
+    if not values["confirmation"]:
+        raise bank_api.BankApiError("payment has no confirmation number")
+    return template + MSG_PAYMENT_CONFIRMATION, values
 
 
 def _requested_count(spoken):
@@ -279,6 +325,7 @@ def _tables():
             "accounts": dynamodb.Table(os.environ["ACCOUNTS_TABLE"]),
             "cards": dynamodb.Table(os.environ["CARDS_TABLE"]),
             "transactions": dynamodb.Table(os.environ["TRANSACTIONS_TABLE"]),
+            "payments": dynamodb.Table(os.environ["PAYMENTS_TABLE"]),
             "audit": dynamodb.Table(os.environ["AUDIT_LOG_TABLE"]),
         }
     return _tables_cache

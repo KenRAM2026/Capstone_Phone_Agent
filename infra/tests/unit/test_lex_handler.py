@@ -30,6 +30,7 @@ def tables(
     accounts_table,
     cards_table,
     transactions_table,
+    payments_table,
     audit_log_table,
 ):
     customer_table.put_item(Item=ALICE)
@@ -49,6 +50,7 @@ def tables(
         "accounts": accounts_table,
         "cards": cards_table,
         "transactions": transactions_table,
+        "payments": payments_table,
         "audit": audit_log_table,
     }
 
@@ -439,3 +441,86 @@ def test_bad_transaction_escalates_as_action_failed(tables):
 
     assert attrs(response)["escalate_reason"] == "action_failed"
     assert ("action_result", "error") in audit_events(tables)
+
+
+# PaymentStatus
+
+
+def add_alice_payment(tables, payment_id, when, status="posted", confirmation="P-7310"):
+    tables["payments"].put_item(
+        Item={
+            "account_id": "acct-a1",
+            "payment_id": payment_id,
+            "date": when,
+            "amount": Decimal("75.00"),
+            "status": status,
+            "confirmation_number": confirmation,
+            "request_id": payment_id,
+        }
+    )
+
+
+def test_payment_status_refused_before_level_1(tables):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+
+    response = lex_handler.handle(lex_event(intent="PaymentStatus"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Failed"
+    assert "$" not in response["messages"][0]["content"]
+
+
+def test_posted_payment(tables):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="PaymentStatus"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert response["messages"][0]["content"] == (
+        "Your payment of $75.00 on November 20 has posted."
+        " Your confirmation number is P 7 3 1 0."
+    )
+
+
+def test_scheduled_payment_is_the_newest(tables):
+    add_alice_payment(tables, "req-old", "2026-11-10")
+    add_alice_payment(tables, "req-new", "2026-12-05", status="scheduled", confirmation="P-8842")
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="PaymentStatus"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "Your payment of $75.00 is scheduled for December 5."
+        " Your confirmation number is P 8 8 4 2."
+    )
+
+
+def test_no_payments_says_so(tables):
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="PaymentStatus"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert response["messages"][0]["content"] == "I don't see any payments on your account."
+
+
+@pytest.mark.parametrize("status, confirmation", [("failed", "P-1"), ("posted", "--")])
+def test_unknown_status_or_no_confirmation_escalates(tables, status, confirmation):
+    add_alice_payment(tables, "req-1", "2026-11-20", status=status, confirmation=confirmation)
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="PaymentStatus"), tables)
+
+    assert attrs(response)["escalate_reason"] == "action_failed"
+    assert "$" not in response["messages"][0]["content"]
+    assert ("action_result", "error") in audit_events(tables)
+
+
+def test_payment_status_is_audited(tables):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+    verify_alice(tables)
+
+    lex_handler.handle(lex_event(intent="PaymentStatus"), tables)
+
+    events = audit_events(tables)
+    assert events[-2:] == [("action_requested", "requested"), ("action_result", "success")]
