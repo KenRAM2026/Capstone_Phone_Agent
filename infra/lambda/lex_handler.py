@@ -1,7 +1,8 @@
 """Lex V2 code hook for Credit-Card-Services-Bot.
 
 Lex calls this on each turn. It runs identify and verify (common/auth.py),
-answers CheckBalance at Level 1 (common/bank_api.py), tells Lex what to
+answers CheckBalance and RecentTransactions at Level 1
+(common/bank_api.py), tells Lex what to
 do next, and sets session attributes that the Connect flow reads:
 - verified = "true" once the caller reaches Level 1
 - escalate = "true" (with escalate_reason) after 3 failed tries
@@ -51,6 +52,14 @@ MSG_BALANCE = (
 )
 MSG_BALANCE_ZERO = "Your balance is {balance}. You have no payment due."
 
+COUNT = "Count"
+DEFAULT_TRANSACTIONS = 3
+MSG_TXN_ONE = "Here is your most recent transaction."
+MSG_TXN_SOME = "Here are your last {count} transactions."
+MSG_TXN_CAPPED = "I can read up to {max} at a time. "
+MSG_TXN_ITEM = " {date_%d}, {merchant_%d}, {amount_%d}."
+MSG_TXN_NONE = "You don't have any recent transactions."
+
 _tables_cache = None
 
 
@@ -68,6 +77,8 @@ def handle(event, tables):
         return _authentication(event, tables, call_id, state)
     if intent_name == "CheckBalance":
         return _check_balance(event, tables, call_id, state)
+    if intent_name == "RecentTransactions":
+        return _recent_transactions(event, tables, call_id, state)
     return _delegate(event)
 
 
@@ -124,6 +135,52 @@ def _check_balance(event, tables, call_id, state):
 
     audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
     return _close(event, "Fulfilled", message)
+
+
+def _recent_transactions(event, tables, call_id, state):
+    """Read action, Level 1. Speaks up to 5 transactions, newest first."""
+    if state["verification_level"] < 1:
+        return _close(event, "Failed", MSG_NOT_VERIFIED)
+
+    slots = event["sessionState"]["intent"].get("slots") or {}
+    asked = _requested_count(_slot_value(slots, COUNT))
+    count = min(asked, bank_api.MAX_TRANSACTIONS)
+
+    action = {"action": "get_recent_transactions"}
+    audit.log_event(tables["audit"], call_id, "action_requested", "requested", details=action)
+    try:
+        transactions = bank_api.get_recent_transactions(tables, state["account_id"], count)
+        message = replies.fill(*_transactions_reply(transactions, capped=asked > count))
+    except (bank_api.BankApiError, replies.UnfilledPlaceholder, ClientError):
+        audit.log_event(tables["audit"], call_id, "action_result", "error", details=action)
+        return _escalate(event, tables, call_id, "action_failed", MSG_ACTION_FAILED)
+
+    audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
+    return _close(event, "Fulfilled", message)
+
+
+def _requested_count(spoken):
+    """How many the caller asked for, or the default if not said or not a number."""
+    try:
+        count = int(float(spoken))
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_TRANSACTIONS
+    return count if count >= 1 else DEFAULT_TRANSACTIONS
+
+
+def _transactions_reply(transactions, capped):
+    """Build the reply template and its values. No numbers are written here."""
+    if not transactions:
+        return MSG_TXN_NONE, {}
+    template = MSG_TXN_CAPPED if capped else ""
+    template += MSG_TXN_ONE if len(transactions) == 1 else MSG_TXN_SOME
+    values = {"count": len(transactions), "max": bank_api.MAX_TRANSACTIONS}
+    for i, txn in enumerate(transactions, start=1):
+        template += MSG_TXN_ITEM % (i, i, i)
+        values[f"date_{i}"] = txn["date"]
+        values[f"merchant_{i}"] = txn["merchant"]
+        values[f"amount_{i}"] = txn["amount"]
+    return template, values
 
 
 def _escalate(event, tables, call_id, reason, message=MSG_ESCALATE):
@@ -221,6 +278,7 @@ def _tables():
             "customer": dynamodb.Table(os.environ["CUSTOMER_TABLE"]),
             "accounts": dynamodb.Table(os.environ["ACCOUNTS_TABLE"]),
             "cards": dynamodb.Table(os.environ["CARDS_TABLE"]),
+            "transactions": dynamodb.Table(os.environ["TRANSACTIONS_TABLE"]),
             "audit": dynamodb.Table(os.environ["AUDIT_LOG_TABLE"]),
         }
     return _tables_cache
