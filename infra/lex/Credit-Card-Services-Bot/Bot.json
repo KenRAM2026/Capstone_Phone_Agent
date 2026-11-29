@@ -1,1 +1,1 @@
-{"name":"Credit-Card-Services-Bot","version":"6","description":"PaymentStatus intent.","identifier":"YXCBA573C4","errorLogSettings":{"enabled":true},"dataPrivacy":{"childDirected":false},"idleSessionTTLInSeconds":300}
+{"name":"Credit-Card-Services-Bot","version":"7","description":"MoreHelp and EndCall intents for anything else.","identifier":"YXCBA573C4","errorLogSettings":{"enabled":true},"dataPrivacy":{"childDirected":false},"idleSessionTTLInSeconds":300}

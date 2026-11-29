@@ -2,7 +2,7 @@
 
 Lex calls this on each turn. It runs identify and verify (common/auth.py),
 answers CheckBalance, RecentTransactions, and PaymentStatus at Level 1
-(common/bank_api.py), tells Lex what to
+(common/bank_api.py), ends the call on EndCall, tells Lex what to
 do next, and sets session attributes that the Connect flow reads:
 - verified = "true" once the caller reaches Level 1
 - escalate = "true" (with escalate_reason) after 3 failed tries
@@ -78,8 +78,10 @@ def handler(event, context):
 def handle(event, tables):
     """Route one Lex turn. Split from handler() so tests can pass fake tables."""
     call_id = event["sessionId"]
-    state = _get_or_create_state(tables, call_id)
     intent_name = event["sessionState"]["intent"]["name"]
+    if intent_name == "EndCall":
+        return _end_call(event, tables, call_id)
+    state = _get_or_create_state(tables, call_id)
 
     if intent_name == "Authentication":
         return _authentication(event, tables, call_id, state)
@@ -229,6 +231,17 @@ def _transactions_reply(transactions, capped):
     return template, values
 
 
+def _end_call(event, tables, call_id):
+    """Caller said no to "anything else?". Log call_end and clear call state.
+
+    No message here: the Connect flow says goodbye and hangs up.
+    """
+    if call_state.get_call_state(tables["call_state"], call_id) is not None:
+        audit.log_event(tables["audit"], call_id, "call_end", "ended")
+    call_state.clear_call_state(tables["call_state"], call_id)
+    return _close(event, "Fulfilled", None)
+
+
 def _escalate(event, tables, call_id, reason, message=MSG_ESCALATE):
     audit.log_event(
         tables["audit"], call_id, "escalation", "escalated", details={"reason": reason}
@@ -278,14 +291,16 @@ def _elicit(event, slot, message, clear=()):
 
 
 def _close(event, intent_state, message, **attrs):
-    return {
+    response = {
         "sessionState": {
             "sessionAttributes": _attrs(event, **attrs),
             "dialogAction": {"type": "Close"},
             "intent": _intent(event, intent_state),
         },
-        "messages": [{"contentType": "PlainText", "content": message}],
     }
+    if message is not None:
+        response["messages"] = [{"contentType": "PlainText", "content": message}]
+    return response
 
 
 # Helpers

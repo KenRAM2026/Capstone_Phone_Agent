@@ -524,3 +524,56 @@ def test_payment_status_is_audited(tables):
 
     events = audit_events(tables)
     assert events[-2:] == [("action_requested", "requested"), ("action_result", "success")]
+
+
+# EndCall
+
+
+def test_end_call_logs_call_end_and_clears_state(tables):
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="EndCall"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert action(response) == {"type": "Close"}
+    assert state(tables) is None
+    assert audit_events(tables)[-1] == ("call_end", "ended")
+
+
+def test_end_call_says_nothing_so_connect_says_goodbye(tables):
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(intent="EndCall"), tables)
+
+    assert "messages" not in response
+
+
+def test_end_call_without_state_does_not_start_a_call(tables):
+    lex_handler.handle(lex_event(intent="EndCall"), tables)
+
+    assert state(tables) is None
+    assert audit_events(tables) == []
+
+
+def test_after_end_call_balance_needs_verifying_again(tables):
+    verify_alice(tables)
+    lex_handler.handle(lex_event(intent="EndCall"), tables)
+
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Failed"
+    assert "$" not in response["messages"][0]["content"]
+
+
+def test_level_1_kept_across_several_requests(tables):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+    verify_alice(tables)
+
+    first = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+    second = lex_handler.handle(lex_event(intent="PaymentStatus"), tables)
+
+    assert first["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert second["sessionState"]["intent"]["state"] == "Fulfilled"
+    assert [e for e in audit_events(tables) if e[0] == "verification_attempt"] == [
+        ("verification_attempt", "pass")
+    ]
