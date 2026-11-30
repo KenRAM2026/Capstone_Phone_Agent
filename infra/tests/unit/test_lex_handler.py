@@ -747,6 +747,27 @@ def test_agent_unclear_asks_again_then_escalates_on_second(tables, model):
     assert attrs(second)["escalate_reason"] == "misunderstood_twice"
 
 
+def test_authentication_after_level_1_asks_again_instead_of_reverifying(tables):
+    verify_alice(tables)
+
+    response = lex_handler.handle(lex_event(card="9999", attrs={"verified": "true"}), tables)
+
+    assert action(response) == {"type": "ElicitIntent"}
+    assert response["messages"][0]["content"] == lex_handler.MSG_UNCLEAR
+    assert attrs(response)["verified"] == "true"
+    assert state(tables)["verification_level"] == 1
+    assert state(tables)["misunderstanding_count"] == 1
+
+
+def test_authentication_after_level_1_twice_in_a_row_escalates(tables):
+    verify_alice(tables)
+
+    lex_handler.handle(lex_event(), tables)
+    second = lex_handler.handle(lex_event(), tables)
+
+    assert attrs(second)["escalate_reason"] == "misunderstood_twice"
+
+
 def test_agent_unclear_question_with_numbers_uses_fixed_question(tables, model):
     model("unclear", {"question": "Did you mean card 4821?"})
     verify_alice(tables)
