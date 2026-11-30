@@ -119,7 +119,10 @@ def _authentication(event, tables, call_id, state):
     dob = _slot_value(slots, DOB)
 
     if state["verification_level"] >= 1:
-        return _close(event, "Fulfilled", MSG_VERIFIED, verified="true")
+        # Already verified, so this is a stray match: Lex read a short or
+        # garbled sentence as a card answer (the transcript is hidden, so the
+        # agent cannot use it). Never re-verify; ask again, and 2 in a row escalate.
+        return _misunderstood(event, tables, call_id, state, None)
 
     # Step 1: identify, once the card last 4 is in.
     if not state.get("candidates"):
