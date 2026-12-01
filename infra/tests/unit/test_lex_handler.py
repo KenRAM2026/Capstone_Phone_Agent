@@ -24,6 +24,12 @@ ALICE_ACCOUNT = {
 }
 
 
+@pytest.fixture(autouse=True)
+def classic_mode(monkeypatch):
+    """Most tests check the classic path. Agentic tests turn it on (agentic fixture)."""
+    monkeypatch.setenv("AGENTIC_MODE", "off")
+
+
 @pytest.fixture
 def tables(
     call_state_table,
@@ -905,6 +911,7 @@ def test_blank_transcript_is_unclear_without_calling_the_model(tables, model, he
 
 @pytest.fixture
 def agentic(monkeypatch):
+    """Agentic mode is on when the setting is missing (the deployed default)."""
     monkeypatch.delenv("AGENTIC_MODE", raising=False)
 
 
@@ -1004,6 +1011,103 @@ def test_agentic_blank_transcript_lets_lex_answer(tables, model, agentic):
 
     assert fake.calls == 0
     assert response["messages"][0]["content"].startswith("Your balance is $2,048.30.")
+
+
+# Agentic mode: the agent keeps the conversation after an answer
+
+
+def test_agentic_answer_keeps_listening_with_a_follow_up(tables, model, agentic):
+    model("get_balance", {"reply": "You owe {balance} right now."})
+    verify_alice(tables)
+
+    event = matched("CheckBalance", "what's my balance")
+    event["sessionState"]["sessionAttributes"] = {"verified": "true"}
+
+    response = lex_handler.handle(event, tables)
+
+    assert action(response) == {"type": "ElicitIntent"}
+    assert response["messages"][0]["content"] == (
+        "You owe $2,048.30 right now. What else can I help you with?"
+    )
+    assert attrs(response)["verified"] == "true"
+    assert "escalate" not in attrs(response) and "ended" not in attrs(response)
+
+
+def test_agentic_fallback_answer_keeps_listening(tables, model, agentic):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+    model("get_latest_payment", {"reply": "Your last payment {status}."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("did that go through"), tables)
+
+    assert action(response) == {"type": "ElicitIntent"}
+    assert response["messages"][0]["content"].endswith(lex_handler.MSG_FOLLOW_UP)
+
+
+def test_agentic_not_available_keeps_listening(tables, model, agentic):
+    model("not_available")
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("pay 200 dollars"), tables)
+
+    assert action(response) == {"type": "ElicitIntent"}
+    assert response["messages"][0]["content"] == (
+        f"{lex_handler.MSG_NOT_AVAILABLE} {lex_handler.MSG_FOLLOW_UP}"
+    )
+
+
+def test_agentic_several_requests_in_one_conversation(tables, model, agentic):
+    add_alice_transactions(tables, [3])
+    verify_alice(tables)
+    model("get_balance", {"reply": "You owe {balance} right now."})
+    first = lex_handler.handle(fallback("how much do I owe"), tables)
+    model("get_recent_transactions", {"reply": "Here you go. {transactions}"})
+    second = lex_handler.handle(fallback("and what did I buy"), tables)
+
+    assert action(first) == action(second) == {"type": "ElicitIntent"}
+    assert state(tables)["actions_done"] == ["get_balance", "get_recent_transactions"]
+
+
+@pytest.mark.parametrize("tool, tool_input", [
+    ("transfer_to_human", {"reason": "caller_request"}),
+    ("end_call", {}),
+])
+def test_agentic_transfer_and_goodbye_still_go_back_to_connect(tables, model, agentic, tool, tool_input):
+    model(tool, tool_input)
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("that's it, or get me a person"), tables)
+
+    assert action(response) == {"type": "Close"}
+    assert response["sessionState"]["intent"]["state"] == "Fulfilled"
+
+
+def test_agentic_action_failure_still_escalates(tables, model, agentic):
+    model("get_balance", {"reply": "You owe {balance} right now."})
+    verify_alice(tables)
+    tables["accounts"].delete_item(Key={"customer_id": "cust-alice", "account_id": "acct-a1"})
+
+    response = lex_handler.handle(fallback("how much do I owe"), tables)
+
+    assert action(response) == {"type": "Close"}
+    assert attrs(response)["escalate_reason"] == "action_failed"
+
+
+def test_agentic_refusal_before_level_1_still_closes(tables, agentic):
+    response = lex_handler.handle(lex_event(intent="CheckBalance"), tables)
+
+    assert action(response) == {"type": "Close"}
+    assert response["sessionState"]["intent"]["state"] == "Failed"
+
+
+def test_classic_mode_answer_closes_for_connect(tables, model):
+    model("get_balance", {"reply": "You owe {balance} right now."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("how much do I owe"), tables)
+
+    assert action(response) == {"type": "Close"}
+    assert lex_handler.MSG_FOLLOW_UP not in response["messages"][0]["content"]
 
 
 # Escalation summary

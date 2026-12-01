@@ -10,7 +10,9 @@ do next, and sets session attributes that the Connect flow reads:
 
 Agentic mode (on unless AGENTIC_MODE is "off"): at Level 1 the agent
 hears every request first, even one Lex matched to a read intent. Lex's
-match is the backup, used if the agent fails or cannot tell.
+match is the backup, used if the agent fails or cannot tell. After each
+answer Lex keeps listening (ElicitIntent) instead of handing the call
+back to Connect's "anything else?" step.
 
 Rules kept here:
 - No LLM before Level 1. Identify and verify are code only.
@@ -78,6 +80,8 @@ MAX_MISUNDERSTANDINGS = 2
 MSG_UNCLEAR = "Sorry, I didn't catch that. What can I help you with?"
 MSG_MISUNDERSTOOD = "I'm sorry, I'm having trouble understanding."
 MSG_NOT_AVAILABLE = "I'm sorry, I can't make changes to your account by phone yet."
+# Agentic mode: said after each answer while Lex keeps listening.
+MSG_FOLLOW_UP = "What else can I help you with?"
 MSG_TRANSFER = {
     "caller_request": "Sure.",
     "upset": "I'm sorry for the trouble.",
@@ -197,7 +201,7 @@ def _check_balance(event, tables, call_id, state, agent_reply=None):
 
     audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
     _record(tables, call_id, state, action["action"], done=True)
-    return _close(event, "Fulfilled", message)
+    return _answer(event, message)
 
 
 def _recent_transactions(event, tables, call_id, state, agent_reply=None, agent_count=None):
@@ -226,7 +230,7 @@ def _recent_transactions(event, tables, call_id, state, agent_reply=None, agent_
 
     audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
     _record(tables, call_id, state, action["action"], done=True)
-    return _close(event, "Fulfilled", message)
+    return _answer(event, message)
 
 
 def _payment_status(event, tables, call_id, state, agent_reply=None):
@@ -249,7 +253,7 @@ def _payment_status(event, tables, call_id, state, agent_reply=None):
 
     audit.log_event(tables["audit"], call_id, "action_result", "success", details=action)
     _record(tables, call_id, state, action["action"], done=True)
-    return _close(event, "Fulfilled", message)
+    return _answer(event, message)
 
 
 def _payment_reply(payment):
@@ -342,7 +346,7 @@ def _agent_turn(event, tables, call_id, state, backup=None):
         return _payment_status(event, tables, call_id, state, agent_reply=reply)
     if tool == "not_available":
         _record(tables, call_id, state, "not_available", done=False)
-        return _close(event, "Fulfilled", MSG_NOT_AVAILABLE)
+        return _answer(event, MSG_NOT_AVAILABLE)
     if tool == "transfer_to_human":
         reason = tool_input.get("reason")
         reason = reason if reason in agent.ESCALATE_REASONS else "caller_request"
@@ -453,6 +457,24 @@ def _elicit(event, slot, message, clear=()):
             "intent": _intent(event, "InProgress", clear),
         },
         "messages": [{"contentType": "PlainText", "content": message}],
+    }
+
+
+def _answer(event, message):
+    """Speak an answer at Level 1.
+
+    Agentic mode: add a follow-up and keep listening (ElicitIntent), so the
+    agent carries the conversation. Connect only gets the call back on
+    goodbye or escalation. Otherwise close, and Connect asks "anything else?".
+    """
+    if not _agentic():
+        return _close(event, "Fulfilled", message)
+    return {
+        "sessionState": {
+            "sessionAttributes": _attrs(event),
+            "dialogAction": {"type": "ElicitIntent"},
+        },
+        "messages": [{"contentType": "PlainText", "content": f"{message} {MSG_FOLLOW_UP}"}],
     }
 
 
