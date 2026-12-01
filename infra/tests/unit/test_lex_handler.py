@@ -900,6 +900,112 @@ def test_blank_transcript_is_unclear_without_calling_the_model(tables, model, he
     assert response["messages"][0]["content"] == lex_handler.MSG_UNCLEAR
 
 
+# Agentic mode: the agent hears Lex-matched read requests first
+
+
+@pytest.fixture
+def agentic(monkeypatch):
+    monkeypatch.delenv("AGENTIC_MODE", raising=False)
+
+
+def matched(intent, text):
+    """A turn Lex matched to a read intent, with what the caller said."""
+    return lex_event(intent=intent, transcript=text)
+
+
+def test_agentic_lex_match_goes_to_the_agent_first(tables, model, agentic):
+    fake = model("get_balance", {"reply": "You owe {balance} right now."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(matched("CheckBalance", "what's my balance"), tables)
+
+    assert fake.calls == 1
+    assert response["messages"][0]["content"].startswith("You owe $2,048.30 right now.")
+    assert ("intent_detected", "get_balance") in audit_events(tables)
+
+
+def test_agentic_agent_choice_wins_over_lex_match(tables, model, agentic):
+    model("transfer_to_human", {"reason": "caller_request"})
+    verify_alice(tables)
+
+    response = lex_handler.handle(
+        matched("CheckBalance", "forget my balance, get me a person"), tables
+    )
+
+    assert attrs(response)["escalate_reason"] == "caller_request"
+
+
+def test_agentic_agent_error_uses_lex_match_instead_of_escalating(tables, monkeypatch, agentic):
+    monkeypatch.setenv("MODEL_ID", "test-model")
+
+    class Broken:
+        def converse(self, **kwargs):
+            raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "x"}}, "Converse")
+
+    monkeypatch.setattr(lex_handler.agent, "_client", Broken())
+    verify_alice(tables)
+
+    response = lex_handler.handle(matched("CheckBalance", "what's my balance"), tables)
+
+    assert "escalate" not in attrs(response)
+    assert response["messages"][0]["content"].startswith(
+        "Your balance is $2,048.30. Your minimum payment of $41.00 is due December 18."
+    )
+
+
+def test_agentic_unclear_uses_lex_match_and_is_not_a_misunderstanding(tables, model, agentic):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+    model("unclear", {"question": "What do you need?"})
+    verify_alice(tables)
+
+    response = lex_handler.handle(matched("PaymentStatus", "payment status"), tables)
+
+    assert response["messages"][0]["content"].startswith("Your payment of $75.00")
+    assert state(tables)["misunderstanding_count"] == 0
+
+
+def test_agentic_backup_transactions_keep_the_lex_count(tables, model, agentic):
+    add_alice_transactions(tables, [2, 4, 6])
+    model("unclear", {"question": "What do you need?"})
+    verify_alice(tables)
+    event = matched("RecentTransactions", "read my last 2 transactions")
+    event["sessionState"]["intent"]["slots"] = {"Count": slot("2")}
+
+    response = lex_handler.handle(event, tables)
+
+    assert response["messages"][0]["content"].count("Shop") == 2
+
+
+def test_agentic_off_switch_lets_lex_answer(tables, model, monkeypatch):
+    monkeypatch.setenv("AGENTIC_MODE", "off")
+    fake = model("get_balance", {"reply": "You owe {balance} right now."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(matched("CheckBalance", "what's my balance"), tables)
+
+    assert fake.calls == 0
+    assert response["messages"][0]["content"].startswith("Your balance is $2,048.30.")
+
+
+def test_agentic_never_calls_the_agent_before_level_1(tables, model, agentic):
+    fake = model("get_balance", {"reply": "You owe {balance} right now."})
+
+    response = lex_handler.handle(matched("CheckBalance", "what's my balance"), tables)
+
+    assert fake.calls == 0
+    assert response["sessionState"]["intent"]["state"] == "Failed"
+
+
+def test_agentic_blank_transcript_lets_lex_answer(tables, model, agentic):
+    fake = model("get_balance", {"reply": "You owe {balance} right now."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(matched("CheckBalance", "  "), tables)
+
+    assert fake.calls == 0
+    assert response["messages"][0]["content"].startswith("Your balance is $2,048.30.")
+
+
 # Escalation summary
 
 

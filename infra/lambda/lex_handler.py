@@ -8,6 +8,10 @@ do next, and sets session attributes that the Connect flow reads:
 - verified = "true" once the caller reaches Level 1
 - escalate = "true" (with escalate_reason) after 3 failed tries
 
+Agentic mode (on unless AGENTIC_MODE is "off"): at Level 1 the agent
+hears every request first, even one Lex matched to a read intent. Lex's
+match is the backup, used if the agent fails or cannot tell.
+
 Rules kept here:
 - No LLM before Level 1. Identify and verify are code only.
 - Slot values (card last 4, SSN last 4, date of birth) are never put in
@@ -80,6 +84,11 @@ MSG_TRANSFER = {
     "out_of_scope": "I'm sorry, I can only help with your credit card account.",
 }
 
+# Off switch for agentic mode: set this Lambda setting to "off" to go back
+# to Lex picking the read action and the agent only hearing what Lex missed.
+AGENTIC_SETTING = "AGENTIC_MODE"
+READ_INTENTS = ("CheckBalance", "RecentTransactions", "PaymentStatus")
+
 _tables_cache = None
 
 
@@ -97,19 +106,31 @@ def handle(event, tables):
 
     if intent_name == "Authentication":
         return _authentication(event, tables, call_id, state)
-    if intent_name in ("CheckBalance", "RecentTransactions", "PaymentStatus"):
+    if intent_name in READ_INTENTS:
+        heard = (event.get("inputTranscript") or "").strip()
+        if state["verification_level"] >= 1 and heard and _agentic():
+            # The agent hears it first; Lex's match is the backup.
+            return _agent_turn(event, tables, call_id, state, backup=intent_name)
+        return _lex_read(event, tables, call_id, state, intent_name)
+    if intent_name == "FallbackIntent":
+        return _agent_turn(event, tables, call_id, state)
+    return _delegate(event)
+
+
+def _agentic():
+    return os.environ.get(AGENTIC_SETTING, "on").strip().lower() != "off"
+
+
+def _lex_read(event, tables, call_id, state, intent_name):
+    """Run the read action Lex matched, with the fixed reply."""
+    if state["verification_level"] >= 1:
         # Understood, so misunderstandings are no longer "in a row".
-        if state["verification_level"] >= 1:
-            _reset_misunderstandings(tables, call_id, state)
+        _reset_misunderstandings(tables, call_id, state)
     if intent_name == "CheckBalance":
         return _check_balance(event, tables, call_id, state)
     if intent_name == "RecentTransactions":
         return _recent_transactions(event, tables, call_id, state)
-    if intent_name == "PaymentStatus":
-        return _payment_status(event, tables, call_id, state)
-    if intent_name == "FallbackIntent":
-        return _agent_turn(event, tables, call_id, state)
-    return _delegate(event)
+    return _payment_status(event, tables, call_id, state)
 
 
 def _authentication(event, tables, call_id, state):
@@ -281,11 +302,14 @@ def _transactions_values(transactions):
     return {"count": len(transactions), "transactions": replies.fill(items, values).strip()}
 
 
-def _agent_turn(event, tables, call_id, state):
-    """Open-ended request Lex did not match. Level 1 or higher only.
+def _agent_turn(event, tables, call_id, state, backup=None):
+    """Open-ended request at Level 1 or higher.
 
     The model picks one tool; code checks it and runs it. Below Level 1
     the model is never called (spec: no LLM until Level 1).
+
+    backup: the read intent Lex matched, if any. It runs instead when the
+    model fails or cannot tell, since Lex already understood the request.
     """
     if state["verification_level"] < 1:
         return _close(event, "Failed", None)
@@ -293,6 +317,8 @@ def _agent_turn(event, tables, call_id, state):
     try:
         decision = agent.decide(event.get("inputTranscript", ""))
     except agent.AgentError:
+        if backup:
+            return _lex_read(event, tables, call_id, state, backup)
         return _escalate(event, tables, call_id, "agent_error", MSG_ACTION_FAILED)
 
     tool = decision["tool"]
@@ -300,6 +326,8 @@ def _agent_turn(event, tables, call_id, state):
     audit.log_event(tables["audit"], call_id, "intent_detected", tool)
 
     if tool == "unclear":
+        if backup:
+            return _lex_read(event, tables, call_id, state, backup)
         return _misunderstood(event, tables, call_id, state, tool_input.get("question"))
 
     _reset_misunderstandings(tables, call_id, state)
