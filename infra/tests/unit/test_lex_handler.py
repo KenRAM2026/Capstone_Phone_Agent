@@ -1100,6 +1100,183 @@ def test_agentic_refusal_before_level_1_still_closes(tables, agentic):
     assert response["sessionState"]["intent"]["state"] == "Failed"
 
 
+# Agentic mode: several requests per turn, call memory, clarifying questions
+
+
+class FakeBedrockMany:
+    """Returns several tool choices in one answer. Records what was sent."""
+
+    def __init__(self, *picks):
+        self.picks = picks
+        self.sent = []
+
+    def converse(self, **kwargs):
+        self.sent.append(kwargs)
+        return {"output": {"message": {"content": [
+            {"toolUse": {"toolUseId": f"t{i}", "name": name, "input": tool_input}}
+            for i, (name, tool_input) in enumerate(self.picks)
+        ]}}}
+
+
+@pytest.fixture
+def models(monkeypatch):
+    """Point the agent at a fake model that picks several tools."""
+    monkeypatch.setenv("MODEL_ID", "test-model")
+
+    def use(*picks):
+        fake = FakeBedrockMany(*picks)
+        monkeypatch.setattr(lex_handler.agent, "_client", fake)
+        return fake
+
+    return use
+
+
+def test_agentic_two_requests_answered_in_one_reply(tables, models, agentic):
+    add_alice_transactions(tables, [2, 4])
+    models(
+        ("get_balance", {"reply": "Your balance is {balance}."}),
+        ("get_recent_transactions", {"count": 2, "reply": "And your last {count} were: {transactions}"}),
+    )
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("my balance and my last 2 transactions"), tables)
+
+    assert action(response) == {"type": "ElicitIntent"}
+    assert response["messages"][0]["content"] == (
+        "Your balance is $2,048.30. And your last 2 were: November 4, Shop 4, $4.25."
+        " November 2, Shop 2, $2.25. What else can I help you with?"
+    )
+    assert state(tables)["actions_done"] == ["get_balance", "get_recent_transactions"]
+    events = audit_events(tables)
+    assert ("intent_detected", "get_balance") in events
+    assert ("intent_detected", "get_recent_transactions") in events
+    assert events.count(("action_result", "success")) == 2
+
+
+def test_agentic_each_reply_checked_on_its_own(tables, models, agentic):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+    models(
+        ("get_balance", {"reply": "Your balance is $5.00, nothing to worry about."}),
+        ("get_latest_payment", {"reply": "Your last payment {status}."}),
+    )
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("balance and did my payment post"), tables)
+
+    assert response["messages"][0]["content"] == (
+        "Your balance is $2,048.30. Your minimum payment of $41.00 is due December 18."
+        " Your last payment posted. What else can I help you with?"
+    )
+
+
+def test_agentic_read_plus_change_request(tables, models, agentic):
+    models(("not_available", {}), ("get_balance", {"reply": "Your balance is {balance}."}))
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("check my balance and pay 100 dollars"), tables)
+
+    assert response["messages"][0]["content"] == (
+        f"Your balance is $2,048.30. {lex_handler.MSG_NOT_AVAILABLE} {lex_handler.MSG_FOLLOW_UP}"
+    )
+    assert state(tables)["last_request"] == "not_available"
+    assert tables["payments"].scan()["Items"] == []
+
+
+def test_agentic_failure_in_a_later_step_escalates(tables, models, agentic):
+    add_alice_payment(tables, "req-1", "2026-11-20", status="failed")
+    models(
+        ("get_balance", {"reply": "Your balance is {balance}."}),
+        ("get_latest_payment", {"reply": "Your last payment {status}."}),
+    )
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("balance and my payment"), tables)
+
+    assert attrs(response)["escalate_reason"] == "action_failed"
+    assert response["messages"][0]["content"] == lex_handler.MSG_ACTION_FAILED
+    assert attrs(response)["esc_actions_done"] == "balance"
+
+
+def test_agentic_transfer_wins_over_reads(tables, models, agentic):
+    models(
+        ("get_balance", {"reply": "Your balance is {balance}."}),
+        ("transfer_to_human", {"reason": "caller_request"}),
+    )
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("balance, actually get me a person"), tables)
+
+    assert attrs(response)["escalate_reason"] == "caller_request"
+    assert ("action_requested", "requested") not in audit_events(tables)
+
+
+def test_agentic_model_hears_earlier_requests_by_name_only(tables, models, agentic):
+    add_alice_payment(tables, "req-1", "2026-11-20")
+    verify_alice(tables)
+    models(("get_balance", {"reply": "Your balance is {balance}."}))
+    lex_handler.handle(fallback("how much do I owe"), tables)
+    fake = models(("get_latest_payment", {"reply": "Your last payment {status}."}))
+
+    lex_handler.handle(fallback("and what about my payments"), tables)
+
+    context = fake.sent[0]["system"][1]["text"]
+    assert "asked about: balance." in context
+    for secret in ("2,048.30", "2048.30", "41.00", "4701", "1991-03-08", "3141"):
+        assert secret not in str(fake.sent[0])
+
+
+def test_agentic_clarifying_question_is_remembered_then_cleared(tables, models, agentic):
+    verify_alice(tables)
+    models(("unclear", {"question": "Did you mean your balance or your last payment?"}))
+    asked = lex_handler.handle(fallback("what's going on"), tables)
+    assert asked["messages"][0]["content"] == "Did you mean your balance or your last payment?"
+    assert attrs(asked)["agent_question"] == "Did you mean your balance or your last payment?"
+
+    fake = models(("get_balance", {"reply": "Your balance is {balance}."}))
+    event = fallback("the first one")
+    event["sessionState"]["sessionAttributes"] = attrs(asked)
+    answered = lex_handler.handle(event, tables)
+
+    assert 'last question to the caller was: "Did you mean your balance' in fake.sent[0]["system"][1]["text"]
+    assert answered["messages"][0]["content"].startswith("Your balance is $2,048.30.")
+    assert "agent_question" not in attrs(answered)
+    assert state(tables)["misunderstanding_count"] == 0
+
+
+def test_agentic_question_with_numbers_is_not_remembered(tables, models, agentic):
+    verify_alice(tables)
+    models(("unclear", {"question": "Did you mean card 4821?"}))
+
+    response = lex_handler.handle(fallback("hmm"), tables)
+
+    assert response["messages"][0]["content"] == lex_handler.MSG_UNCLEAR
+    assert "agent_question" not in attrs(response)
+
+
+def test_classic_mode_does_not_remember_questions(tables, model):
+    model("unclear", {"question": "Balance or payments?"})
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("hmm"), tables)
+
+    assert response["messages"][0]["content"] == "Balance or payments?"
+    assert "agent_question" not in attrs(response)
+
+
+def test_classic_mode_answers_only_the_first_tool(tables, models):
+    add_alice_transactions(tables, [2])
+    models(
+        ("get_balance", {"reply": "Your balance is {balance}."}),
+        ("get_recent_transactions", {"reply": "Here. {transactions}"}),
+    )
+    verify_alice(tables)
+
+    response = lex_handler.handle(fallback("balance and transactions"), tables)
+
+    assert action(response) == {"type": "Close"}
+    assert response["messages"][0]["content"] == "Your balance is $2,048.30."
+
+
 def test_classic_mode_answer_closes_for_connect(tables, model):
     model("get_balance", {"reply": "You owe {balance} right now."})
     verify_alice(tables)
