@@ -90,6 +90,24 @@
               "shortDisplay": "="
             },
             "value": "FallbackIntent"
+          },
+          {
+            "id": "0eccb60f-6907-413c-a08f-4f9f1e8e63ab",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "MoreHelp"
+          },
+          {
+            "id": "c37ddd0f-2745-449c-a412-008a5d85b009",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "Authentication"
           }
         ]
       },
@@ -252,6 +270,15 @@
               "shortDisplay": "="
             },
             "value": "FallbackIntent"
+          },
+          {
+            "id": "d58638e2-9d14-4668-8467-494d918b6daa",
+            "operator": {
+              "name": "Equals",
+              "value": "Equals",
+              "shortDisplay": "="
+            },
+            "value": "Authentication"
           }
         ]
       },
@@ -446,6 +473,24 @@
               "Operator": "Equals",
               "Operands": [
                 "FallbackIntent"
+              ]
+            }
+          },
+          {
+            "NextAction": "Determining the Intent",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "MoreHelp"
+              ]
+            }
+          },
+          {
+            "NextAction": "Check escalate",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "Authentication"
               ]
             }
           }
@@ -656,6 +701,15 @@
               "Operator": "Equals",
               "Operands": [
                 "FallbackIntent"
+              ]
+            }
+          },
+          {
+            "NextAction": "Check escalate",
+            "Condition": {
+              "Operator": "Equals",
+              "Operands": [
+                "Authentication"
               ]
             }
           }
