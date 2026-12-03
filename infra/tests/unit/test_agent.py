@@ -175,3 +175,149 @@ def test_decide_logs_error_type_but_not_what_was_said(caplog):
 
     assert "ValidationException" in caplog.text
     assert "secret" not in caplog.text
+
+
+# plan (agentic mode): several tools per turn, call context, code's rules
+
+
+def tool_uses(*picks):
+    return [
+        {"toolUse": {"toolUseId": f"t{i}", "name": name, "input": tool_input}}
+        for i, (name, tool_input) in enumerate(picks)
+    ]
+
+
+BAL = ("get_balance", {"reply": "Your balance is {balance}."})
+TXN = ("get_recent_transactions", {"count": 3, "reply": "Here they are. {transactions}"})
+PAY = ("get_latest_payment", {"reply": "Your payment {status}."})
+
+
+def names(steps):
+    return [s["tool"] for s in steps]
+
+
+def test_plan_returns_every_read_in_order():
+    fake = FakeBedrock(tool_uses(BAL, TXN))
+
+    steps = agent.plan("my balance and my last 3 transactions", client=fake)
+
+    assert steps == [{"tool": t, "input": i} for t, i in (BAL, TXN)]
+
+
+def test_plan_uses_the_plan_prompt_and_all_tools():
+    fake = FakeBedrock(tool_uses(BAL))
+
+    agent.plan("balance", client=fake)
+
+    sent = fake.sent[0]
+    assert sent["system"] == [{"text": agent.PLAN_PROMPT}]
+    assert sent["messages"] == [{"role": "user", "content": [{"text": "balance"}]}]
+    assert {t["toolSpec"]["name"] for t in sent["toolConfig"]["tools"]} == agent.TOOL_NAMES
+
+
+def test_plan_sends_earlier_requests_as_labels_only():
+    fake = FakeBedrock(tool_uses(PAY))
+
+    agent.plan(
+        "and my payments",
+        history=["get_balance", "get_balance", "not_available", "$2,048.30", "get_recent_transactions"],
+        client=fake,
+    )
+
+    context = fake.sent[0]["system"][1]["text"]
+    assert "asked about: balance, recent transactions." in context
+    assert "2,048" not in context and "not_available" not in context
+
+
+def test_plan_sends_the_last_question():
+    fake = FakeBedrock(tool_uses(BAL))
+
+    agent.plan("the first one", last_question="Did you mean your balance or your last payment?", client=fake)
+
+    assert 'last question to the caller was: "Did you mean your balance or your last payment?"' in (
+        fake.sent[0]["system"][1]["text"]
+    )
+
+
+@pytest.mark.parametrize("question", ["Is it card 4821?", "Pick {balance}", "", None])
+def test_plan_never_sends_a_bad_last_question(question):
+    fake = FakeBedrock(tool_uses(BAL))
+
+    agent.plan("the first one", last_question=question, client=fake)
+
+    assert fake.sent[0]["system"] == [{"text": agent.PLAN_PROMPT}]
+
+
+def test_plan_masks_long_digit_runs():
+    fake = FakeBedrock(tool_uses(BAL))
+
+    agent.plan("my ssn is 1234, balance please", client=fake)
+
+    assert "1234" not in fake.sent[0]["messages"][0]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("heard", ["", "  "])
+def test_plan_blank_is_unclear_without_a_call(heard):
+    fake = FakeBedrock(tool_uses(BAL))
+
+    assert agent.plan(heard, client=fake) == [{"tool": "unclear", "input": {}}]
+    assert fake.sent == []
+
+
+def test_plan_no_tool_raises():
+    with pytest.raises(agent.AgentError):
+        agent.plan("hello", client=FakeBedrock([{"text": "Hi there"}]))
+
+
+def test_plan_bedrock_error_raises():
+    error = ClientError({"Error": {"Code": "ThrottlingException", "Message": "x"}}, "Converse")
+
+    with pytest.raises(agent.AgentError):
+        agent.plan("balance", client=FakeBedrock(error=error))
+
+
+def test_combine_transfer_wins_over_everything():
+    steps = agent.combine([{"tool": t, "input": i} for t, i in (BAL, ("transfer_to_human", {"reason": "upset"}))])
+
+    assert steps == [{"tool": "transfer_to_human", "input": {"reason": "upset"}}]
+
+
+def test_combine_reads_once_each_in_order():
+    picks = [{"tool": t, "input": i} for t, i in (PAY, BAL, PAY, TXN, BAL)]
+
+    assert names(agent.combine(picks)) == ["get_latest_payment", "get_balance", "get_recent_transactions"]
+
+
+def test_combine_change_request_goes_after_the_reads():
+    picks = [{"tool": t, "input": i} for t, i in (("not_available", {}), BAL)]
+
+    assert names(agent.combine(picks)) == ["get_balance", "not_available"]
+
+
+@pytest.mark.parametrize("other", ["unclear", "end_call", "make_payment"])
+def test_combine_reads_drop_unclear_end_call_and_unknown_tools(other):
+    picks = [{"tool": other, "input": {}}, {"tool": BAL[0], "input": BAL[1]}]
+
+    assert names(agent.combine(picks)) == ["get_balance"]
+
+
+@pytest.mark.parametrize("picks, expected", [
+    ([("end_call", {}), ("not_available", {})], "not_available"),
+    ([("unclear", {"question": "Which one?"}), ("end_call", {})], "end_call"),
+    ([("make_payment", {"amount": 5})], "unclear"),
+])
+def test_combine_without_reads_keeps_one_step(picks, expected):
+    steps = agent.combine([{"tool": t, "input": i} for t, i in picks])
+
+    assert names(steps) == [expected]
+
+
+def test_combine_keeps_the_unclear_question():
+    steps = agent.combine([{"tool": "unclear", "input": {"question": "Balance or payments?"}}])
+
+    assert steps == [{"tool": "unclear", "input": {"question": "Balance or payments?"}}]
+
+
+def test_history_labels_cover_only_read_tools():
+    assert set(agent.HISTORY_LABELS) == set(agent.READ_TOOLS)
+    assert set(agent.READ_TOOLS) <= agent.TOOL_NAMES
