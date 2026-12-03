@@ -84,6 +84,11 @@ MSG_MISUNDERSTOOD = "I'm sorry, I'm having trouble understanding."
 MSG_NOT_AVAILABLE = "I'm sorry, I can't make changes to your account by phone yet."
 # Agentic mode: said after each answer while Lex keeps listening.
 MSG_FOLLOW_UP = "What else can I help you with?"
+# Agentic mode: a blank turn (Lex heard nothing) is not a misunderstanding.
+# Ask again; 3 blank turns in a row transfer to a human.
+MAX_SILENCES = 3
+MSG_NO_INPUT = "Sorry, I didn't hear anything. What can I help you with?"
+MSG_NO_INPUT_TRANSFER = "I'm sorry, I'm having trouble hearing you."
 MSG_TRANSFER = {
     "caller_request": "Sure.",
     "upset": "I'm sorry for the trouble.",
@@ -97,6 +102,9 @@ READ_INTENTS = ("CheckBalance", "RecentTransactions", "PaymentStatus")
 # Session attribute holding the agent's last clarifying question (no digits,
 # checked by agent.safe_question), so the caller's short answer makes sense.
 QUESTION_ATTR = "agent_question"
+# Session attribute counting blank turns in a row. Every other response
+# drops it (see _attrs), so any real turn resets the count.
+SILENCE_ATTR = "silence_count"
 
 _tables_cache = None
 
@@ -359,6 +367,8 @@ def _agent_turn(event, tables, call_id, state, backup=None):
         return _close(event, "Failed", None)
 
     heard = event.get("inputTranscript", "")
+    if _agentic() and not (heard or "").strip():
+        return _silence(event, tables, call_id)
     try:
         if _agentic():
             steps = agent.plan(
@@ -403,6 +413,28 @@ def _agent_turn(event, tables, call_id, state, backup=None):
     if wants_change and "escalate" not in response["sessionState"]["sessionAttributes"]:
         _record(tables, call_id, state, "not_available", done=False)
     return response
+
+
+def _silence(event, tables, call_id):
+    """Agentic mode: Lex heard nothing. Ask again; 3 in a row escalate.
+
+    Not counted as a misunderstanding. The agent's last question, if any,
+    is kept so the caller can still answer it.
+    """
+    audit.log_event(tables["audit"], call_id, "intent_detected", "no_input")
+    try:
+        count = int(_attrs(event, keep_silence=True).get(SILENCE_ATTR) or 0) + 1
+    except (TypeError, ValueError):
+        count = 1
+    if count >= MAX_SILENCES:
+        return _escalate(event, tables, call_id, "no_input", MSG_NO_INPUT_TRANSFER)
+    return {
+        "sessionState": {
+            "sessionAttributes": _attrs(event, **{SILENCE_ATTR: str(count)}),
+            "dialogAction": {"type": "ElicitIntent"},
+        },
+        "messages": [{"contentType": "PlainText", "content": MSG_NO_INPUT}],
+    }
 
 
 def _misunderstood(event, tables, call_id, state, question):
@@ -475,8 +507,11 @@ def _escalate(event, tables, call_id, reason, message=MSG_ESCALATE):
 # Lex responses
 
 
-def _attrs(event, **changes):
+def _attrs(event, keep_silence=False, **changes):
     attrs = dict(event["sessionState"].get("sessionAttributes") or {})
+    if not keep_silence:
+        # Any response except a silence re-prompt resets the blank-turn count.
+        attrs.pop(SILENCE_ATTR, None)
     attrs.update(changes)
     return attrs
 

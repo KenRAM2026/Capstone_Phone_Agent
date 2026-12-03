@@ -28,6 +28,7 @@ REASONS = {
     "upset": "was upset",
     "out_of_scope": "asked about something we can't help with by phone",
     "misunderstood_twice": "was not understood twice in a row",
+    "no_input": "was silent 3 times in a row",
     "identify_failed": "could not be identified after 3 tries",
     "verify_failed": "failed verification 3 times",
     "action_failed": "hit a system error",

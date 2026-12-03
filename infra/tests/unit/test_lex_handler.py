@@ -1277,6 +1277,84 @@ def test_classic_mode_answers_only_the_first_tool(tables, models):
     assert response["messages"][0]["content"] == "Your balance is $2,048.30."
 
 
+# Agentic mode: silence (blank transcript) is re-asked, not a misunderstanding
+
+
+def blank(attrs=None):
+    event = fallback("")
+    event["sessionState"]["sessionAttributes"] = dict(attrs or {})
+    return event
+
+
+def test_agentic_silence_asks_again_without_counting_a_misunderstanding(tables, model, agentic):
+    fake = model("get_balance", {"reply": "Your balance is {balance}."})
+    verify_alice(tables)
+
+    response = lex_handler.handle(blank({"verified": "true"}), tables)
+
+    assert fake.calls == 0
+    assert action(response) == {"type": "ElicitIntent"}
+    assert response["messages"][0]["content"] == lex_handler.MSG_NO_INPUT
+    assert attrs(response)["silence_count"] == "1"
+    assert attrs(response)["verified"] == "true"
+    assert state(tables)["misunderstanding_count"] == 0
+    assert ("intent_detected", "no_input") in audit_events(tables)
+
+
+def test_agentic_three_silences_in_a_row_transfer(tables, model, agentic):
+    model("get_balance", {"reply": "Your balance is {balance}."})
+    verify_alice(tables)
+
+    first = lex_handler.handle(blank(), tables)
+    second = lex_handler.handle(blank(attrs(first)), tables)
+    third = lex_handler.handle(blank(attrs(second)), tables)
+
+    assert attrs(second)["silence_count"] == "2"
+    assert action(third) == {"type": "Close"}
+    assert attrs(third)["escalate_reason"] == "no_input"
+    assert third["messages"][0]["content"] == lex_handler.MSG_NO_INPUT_TRANSFER
+    assert attrs(third)["esc_whisper"].startswith(
+        "Escalation. Verified caller was silent 3 times in a row."
+    )
+    assert "silence_count" not in attrs(third)
+
+
+def test_agentic_real_turn_resets_the_silence_count(tables, model, agentic):
+    model("get_balance", {"reply": "Your balance is {balance}."})
+    verify_alice(tables)
+
+    silent = lex_handler.handle(blank(), tables)
+    event = fallback("what's my balance")
+    event["sessionState"]["sessionAttributes"] = attrs(silent)
+    answered = lex_handler.handle(event, tables)
+    again = lex_handler.handle(blank(attrs(answered)), tables)
+
+    assert "silence_count" not in attrs(answered)
+    assert attrs(again)["silence_count"] == "1"
+
+
+def test_agentic_silence_keeps_the_last_question(tables, model, agentic):
+    verify_alice(tables)
+
+    response = lex_handler.handle(blank({"agent_question": "Balance or payments?"}), tables)
+
+    assert attrs(response)["agent_question"] == "Balance or payments?"
+
+
+def test_agentic_bad_silence_count_starts_over(tables, model, agentic):
+    verify_alice(tables)
+
+    response = lex_handler.handle(blank({"silence_count": "lots"}), tables)
+
+    assert attrs(response)["silence_count"] == "1"
+
+
+def test_agentic_silence_before_level_1_is_still_refused(tables, agentic):
+    response = lex_handler.handle(blank(), tables)
+
+    assert response["sessionState"]["intent"]["state"] == "Failed"
+
+
 def test_classic_mode_answer_closes_for_connect(tables, model):
     model("get_balance", {"reply": "You owe {balance} right now."})
     verify_alice(tables)
