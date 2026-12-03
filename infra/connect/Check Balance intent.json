@@ -424,6 +424,9 @@
         "Text": "What can I help you with today?",
         "LexV2Bot": {
           "AliasArn": "arn:aws:lex:us-west-2:<ACCOUNT_ID>:bot-alias/YXCBA573C4/7LOKARCTUM"
+        },
+        "LexSessionAttributes": {
+          "x-amz-lex:audio:start-timeout-ms:*:*": "8000"
         }
       },
       "Identifier": "Determining the Intent",
@@ -645,6 +648,9 @@
         "Text": "Is there anything else I can help you with?",
         "LexV2Bot": {
           "AliasArn": "arn:aws:lex:us-west-2:<ACCOUNT_ID>:bot-alias/YXCBA573C4/7LOKARCTUM"
+        },
+        "LexSessionAttributes": {
+          "x-amz-lex:audio:start-timeout-ms:*:*": "8000"
         }
       },
       "Transitions": {
